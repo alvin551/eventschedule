@@ -14,6 +14,7 @@
         'paypal' => ['text' => __('messages.payout_note_paypal'), 'url' => 'https://www.paypal.com/myaccount/money', 'link' => __('messages.payout_link', ['provider' => 'PayPal'])],
         'razorpay' => ['text' => __('messages.payout_note_settlement', ['provider' => 'Razorpay']), 'url' => 'https://dashboard.razorpay.com/app/settlements', 'link' => __('messages.payout_link', ['provider' => 'Razorpay'])],
         'payfast' => ['text' => __('messages.payout_note_settlement', ['provider' => 'Payfast']), 'url' => 'https://my.payfast.io/login', 'link' => __('messages.payout_link', ['provider' => 'Payfast'])],
+        'sumup' => ['text' => __('messages.payout_note_settlement', ['provider' => 'SumUp']), 'url' => 'https://me.sumup.com/', 'link' => __('messages.payout_link', ['provider' => 'SumUp'])],
         'invoiceninja' => ['text' => __('messages.payout_note_invoiceninja'), 'url' => null, 'link' => null],
         default => null,
     };

@@ -404,7 +404,7 @@ class AppointmentTypeController extends Controller
             $gateway = app(PaymentGatewayManager::class)->get($validated['payment_method']);
             $currency = strtoupper($validated['currency_code']);
 
-            if ($gateway && ! $gateway->supportsCurrency($currency)) {
+            if ($gateway && ! $gateway->supportsCurrencyFor($currency, $request->user())) {
                 throw ValidationException::withMessages(['payment_method' => __('messages.payment_method_currency_unsupported', [
                     'method' => $gateway->label(null),
                     'currency' => $currency,

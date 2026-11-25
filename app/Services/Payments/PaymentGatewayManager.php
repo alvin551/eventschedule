@@ -146,8 +146,8 @@ class PaymentGatewayManager
 
         return array_filter(
             $this->configuredFor($owner),
-            function (PaymentGatewayDriver $driver) use ($currency, $total) {
-                if (! $driver->supportsCurrency($currency)) {
+            function (PaymentGatewayDriver $driver) use ($currency, $total, $owner) {
+                if (! $driver->supportsCurrencyFor($currency, $owner)) {
                     return false;
                 }
 

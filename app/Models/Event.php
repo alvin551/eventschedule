@@ -3242,7 +3242,7 @@ class Event extends Model
      * expires (or a sum nobody collects), and Invoice Ninja's payment-link mode prices the order
      * from its products, which would drop the donation.
      */
-    public const DONATION_GATEWAYS = ['stripe', 'paypal', 'payfast', 'razorpay'];
+    public const DONATION_GATEWAYS = ['stripe', 'paypal', 'payfast', 'razorpay', 'sumup'];
 
     /** Suggested amounts where the owner has typed none, by currency; anything else uses USD's. */
     private const DONATION_DEFAULTS = [

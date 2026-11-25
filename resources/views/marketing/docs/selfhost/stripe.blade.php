@@ -15,6 +15,7 @@
         <x-doc-nav-link href="#paypal">PayPal</x-doc-nav-link>
         <x-doc-nav-link href="#payfast">Payfast</x-doc-nav-link>
         <x-doc-nav-link href="#razorpay">Razorpay</x-doc-nav-link>
+        <x-doc-nav-link href="#sumup">SumUp</x-doc-nav-link>
         <x-doc-nav-link href="#default-payment-method">Default payment method</x-doc-nav-link>
         <x-doc-nav-link href="#refunds">Refunds</x-doc-nav-link>
         <x-doc-nav-link href="#testing">Testing</x-doc-nav-link>
@@ -42,8 +43,8 @@
         </div>
 
         <h3 class="doc-subheading">Where the payment method is chosen</h3>
-        <p class="text-gray-600 dark:text-gray-300 mb-4">Server configuration only makes Stripe <em>available</em>. Each event still picks one payment method on the event form, in the <strong class="text-gray-900 dark:text-white">Payment</strong> row of its <strong class="text-gray-900 dark:text-white">Tickets</strong> tab: Cash, Stripe, Invoice Ninja, Payment Link, Payfast, PayPal or Razorpay. Only the methods that are connected, and that can settle the event's currency, are listed. The seven options are described on the <a href="{{ route('marketing.docs.tickets') }}#payment" class="doc-link">Tickets</a> page.</p>
-        <p class="text-gray-600 dark:text-gray-300 mb-6">Each person's own connections live in <strong class="text-gray-900 dark:text-white">Settings</strong>, on the <strong class="text-gray-900 dark:text-white">Payment Methods</strong> tab. It lists one row per method (Stripe, Invoice Ninja, Payment Link, Payfast, PayPal, Razorpay), each saying whether it is connected, and a row opens in place to show its details. Payment Link needs no server setup at all: each user enters the address of their own payment page in that row.</p>
+        <p class="text-gray-600 dark:text-gray-300 mb-4">Server configuration only makes Stripe <em>available</em>. Each event still picks one payment method on the event form, in the <strong class="text-gray-900 dark:text-white">Payment</strong> row of its <strong class="text-gray-900 dark:text-white">Tickets</strong> tab: Cash, Stripe, Invoice Ninja, Payment Link, Payfast, PayPal, Razorpay or SumUp. Only the methods that are connected, and that can settle the event's currency, are listed. The eight options are described on the <a href="{{ route('marketing.docs.tickets') }}#payment" class="doc-link">Tickets</a> page.</p>
+        <p class="text-gray-600 dark:text-gray-300 mb-6">Each person's own connections live in <strong class="text-gray-900 dark:text-white">Settings</strong>, on the <strong class="text-gray-900 dark:text-white">Payment Methods</strong> tab. It lists one row per method (Stripe, Invoice Ninja, Payment Link, Payfast, PayPal, Razorpay, SumUp), each saying whether it is connected, and a row opens in place to show its details. Payment Link needs no server setup at all: each user enters the address of their own payment page in that row.</p>
 
         <div class="doc-callout doc-callout-plan">
             <div class="doc-callout-title">Plan requirement</div>
@@ -96,7 +97,7 @@
             <li>Will several people each need to be paid into <strong class="text-gray-900 dark:text-white">their own</strong> Stripe account? You are a SaaS operator.</li>
             <li>Should every ticket sold anywhere on the install settle into <strong class="text-gray-900 dark:text-white">one</strong> account you control? You are a selfhosted user.</li>
         </ul>
-        <p class="text-gray-600 dark:text-gray-300 mb-6">On a selfhosted install you can skip <a href="#saas-operators" class="doc-link">For SaaS Operators</a>: after Stripe, go on to <a href="#invoice-ninja" class="doc-link">Invoice Ninja</a>, <a href="#paypal" class="doc-link">PayPal</a>, <a href="#payfast" class="doc-link">Payfast</a> or <a href="#razorpay" class="doc-link">Razorpay</a> if you need them.</p>
+        <p class="text-gray-600 dark:text-gray-300 mb-6">On a selfhosted install you can skip <a href="#saas-operators" class="doc-link">For SaaS Operators</a>: after Stripe, go on to <a href="#invoice-ninja" class="doc-link">Invoice Ninja</a>, <a href="#paypal" class="doc-link">PayPal</a>, <a href="#payfast" class="doc-link">Payfast</a>, <a href="#razorpay" class="doc-link">Razorpay</a> or <a href="#sumup" class="doc-link">SumUp</a> if you need them.</p>
 
         <div class="doc-callout doc-callout-warning">
             <div class="doc-callout-title">Stripe Connect needs hosted mode</div>
@@ -690,6 +691,64 @@
         <div class="doc-callout doc-callout-warning">
             <div class="doc-callout-title">Without it, two things are lost</div>
             <p>A buyer who pays but never comes back from Razorpay (common when paying in a UPI app on a phone) is not issued a ticket, because the app never hears of the payment. And a checkout nobody finishes keeps its seats, since Razorpay's payment page has no cancel button to tell us; with the webhook, the seats go back when the page expires, about half an hour later. Without it, turn on <strong class="text-gray-900 dark:text-white">Expire unpaid tickets</strong> on your events, and set the webhook up on a site taking real money.</p>
+        </div>
+    </section>
+
+    <!-- SumUp -->
+    <section id="sumup" class="doc-section">
+        <h2 class="doc-heading">
+            <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-5 h-5 text-gray-500 dark:text-gray-400 flex-shrink-0">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 8.25h19.5M2.25 9h19.5m-16.5 5.25h6m-6 2.25h3m-3.75 3h15a2.25 2.25 0 002.25-2.25V6.75A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25v10.5A2.25 2.25 0 004.5 19.5z" />
+            </svg>
+            SumUp (Alternative Payment Method)
+        </h2>
+        <p class="text-gray-600 dark:text-gray-300 mb-6"><a href="https://www.sumup.com" target="_blank" rel="noopener noreferrer" class="doc-link">SumUp</a> takes card payments on a hosted checkout page of its own, at SumUp's processing rate and nothing on top. It settles in the one currency of the SumUp account, and takes ticket orders, including a checkout that spans several events, and paid appointments, but not gift cards or installment plans. Setup is documented in the <a href="{{ route('marketing.docs.tickets') }}#sumup" class="doc-link">user guide</a>; the notes below are the parts specific to running your own install.</p>
+
+        <h3 class="doc-subheading">Two ways to set it up</h3>
+        <p class="text-gray-600 dark:text-gray-300 mb-4">The same two as PayPal, Payfast and Razorpay, and you can mix them on one install:</p>
+
+        <div class="doc-fields doc-fields--2 mb-6">
+            <div class="doc-field">
+                <h4 class="font-semibold text-gray-900 dark:text-white mb-2">One account for the whole install</h4>
+                <p class="text-gray-600 dark:text-gray-400 text-sm">Put your API key, merchant code and currency in <code class="doc-inline-code">.env</code>. Every schedule can then sell in that currency straight away with no setup of their own, and all the money reaches your account.</p>
+            </div>
+            <div class="doc-field">
+                <h4 class="font-semibold text-gray-900 dark:text-white mb-2">Each user brings their own</h4>
+                <p class="text-gray-600 dark:text-gray-400 text-sm">Leave <code class="doc-inline-code">.env</code> alone and each user connects an account from the <strong>SumUp</strong> row of the <strong>Payment Methods</strong> tab in <strong>Settings</strong>, so different event owners on the same install are paid into different SumUp accounts.</p>
+            </div>
+        </div>
+
+        <h3 class="doc-subheading">Install-wide configuration</h3>
+        <div class="doc-code-block">
+            <div class="doc-code-header">
+                <span>.env</span>
+                <button class="doc-copy-btn">Copy</button>
+            </div>
+            <pre><code><span class="code-variable">SUMUP_API_KEY</span>=<span class="code-string">sup_sk_your-secret-key</span>
+<span class="code-variable">SUMUP_MERCHANT_CODE</span>=<span class="code-string">MXXXXXXX</span>
+<span class="code-variable">SUMUP_CURRENCY</span>=<span class="code-string">GBP</span></code></pre>
+        </div>
+
+        <p class="text-gray-600 dark:text-gray-300 mb-6">The API key is created in the <a href="https://developer.sumup.com" target="_blank" rel="noopener noreferrer" class="doc-link">SumUp Developer Portal</a>, and the merchant code is on your SumUp profile.</p>
+
+        <ul class="doc-list mb-6">
+            <li><code class="doc-inline-code">SUMUP_API_KEY</code> and <code class="doc-inline-code">SUMUP_MERCHANT_CODE</code> - required together. Set one without the other and SumUp is not offered. The key is a secret key (<code class="doc-inline-code">sup_sk_</code>) with permission to create checkouts and refunds.</li>
+            <li><code class="doc-inline-code">SUMUP_CURRENCY</code> - the currency the SumUp account settles in, <code class="doc-inline-code">GBP</code> when left out. A SumUp checkout is made in one currency, so SumUp is offered only on events priced in this one. SumUp takes the Brazilian real, the Swiss franc, the Czech koruna, the Danish, Norwegian and Swedish krone, the euro, sterling, the Croatian kuna, the Polish zloty, the Romanian leu and the US dollar here.</li>
+        </ul>
+
+        <p class="text-gray-600 dark:text-gray-300 mb-6">Run <code class="doc-inline-code">php artisan config:clear</code> after editing, and note that these are <strong class="text-gray-900 dark:text-white">a default rather than an override</strong>, exactly as with PayPal, Payfast and Razorpay: a user who connects their own SumUp account keeps being paid into it. Users who have connected nothing see <strong class="text-gray-900 dark:text-white">Provided by this installation</strong> on their SumUp row. Ignored entirely in hosted mode, where every owner connects their own.</p>
+
+        <h3 id="sumup-notification" class="doc-subheading">Nothing to register for the notification</h3>
+        <p class="text-gray-600 dark:text-gray-300 mb-4">SumUp has no webhook to add in a dashboard and no webhook secret. Each checkout the app creates carries the address SumUp should notify, <code class="doc-inline-code">https://your-site/payments/sumup/webhook/{sale}</code>, and the message SumUp sends there names only the checkout. The app then asks SumUp what that checkout is, with the API key, and marks the sale paid only when SumUp itself says it was paid, for the right amount, in the right currency, under a reference that names the sale. A notification the app could not check is answered with an error, and SumUp sends it again after one minute, five minutes, twenty minutes and two hours.</p>
+
+        <div class="doc-callout doc-callout-info">
+            <div class="doc-callout-title">Like PayPal, a purchase completes on localhost</div>
+            <p>When the buyer comes back from SumUp, the app confirms the payment with a call <em>we</em> make to SumUp, so a purchase completes end to end on a laptop with no tunnel and no public hostname. Only the notification needs a reachable site, and it is what settles a buyer who pays and closes the tab, and what gives back the seats of a checkout nobody finishes when it expires. On a site taking real money, make sure the site is reachable from the internet, and turn on <strong class="text-gray-900 dark:text-white">Expire unpaid tickets</strong> on events as a second line.</p>
+        </div>
+
+        <div class="doc-callout doc-callout-info">
+            <div class="doc-callout-title">No queue worker needed</div>
+            <p>Everything that follows a payment, the ticket email with its QR code included, runs inside the request that confirms it when <code class="doc-inline-code">QUEUE_CONNECTION=sync</code>, which is the setting for shared hosting with no background worker.</p>
         </div>
     </section>
 

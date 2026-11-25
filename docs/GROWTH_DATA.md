@@ -569,7 +569,7 @@ Both are columnar: read `columns[]`, then `rows[][]`. They are newest first and 
 | `features` | Settings switched on: `gcal` (a Google sync direction is set; before schema 12 it read a column nothing wrote), `mscal`, `caldav`, `custom_domain` (working, not failed or pending), `custom_css`, `custom_fields`, `banner`, `feedback`, `carpool`, `gift_cards` (enabled), `accept_requests` (on for nearly everyone by default), `sponsors`, `own_smtp`, `event_interest`, `no_subscribe_panel`, `stay22`, `federation`, `announce_events`, `fan_content`; on the owner's account: `api_key`, `webhooks`; and features actually used: `passes`, `seating`, `promo_codes`, `waitlist`, `sub_schedules`, `newsletter_sent`, `gift_cards_sold`, `gallery`, `boost`, `ai_import`, `team` (anyone but the owner has access) |
 | `days_to_upgrade` | Creation to first real subscription, days; null = never |
 | `country` | ISO country code, or `(other)` when fewer than 5 schedules share it |
-| `gateways` | Payment gateways on the owner's account: `stripe` (Connect onboarding completed), `paypal`, `payfast`, `razorpay`, `invoiceninja`, `payment_url` (a payment link the owner pasted in). Empty means the owner cannot take money online, the same test as the event form's "connect a gateway" notice and the `no_gateway` nudge (`payment_gateways()->connectedFor()`); cash is never listed |
+| `gateways` | Payment gateways on the owner's account: `stripe` (Connect onboarding completed), `paypal`, `payfast`, `razorpay`, `sumup`, `invoiceninja`, `payment_url` (a payment link the owner pasted in). Empty means the owner cannot take money online, the same test as the event form's "connect a gateway" notice and the `no_gateway` nudge (`payment_gateways()->connectedFor()`); cash is never listed |
 | `stripe_connected_month` | Month the owner completed Stripe Connect (the only gateway that records when) |
 | `dismissed_steps` | Dashboard next steps dismissed for this schedule (`tickets`, `payments`, ...) |
 | `events_by_source` | Of its listed events: `created` by it, from `other_schedules`, `guest` submissions, linked to a `google` entry by the owner's sync (in either direction), synced from `caldav`, `auto_sourced` (curator rules). These overlap; they do not sum to `events_total`. From schema 12 also `imported` and one `imported_{source}` per import source. See below |
@@ -700,6 +700,9 @@ created over the API or WhatsApp cannot carry a price.
 
 ## Changelog (`meta.schema_version`)
 
+- **31** (2026-11-25)
+  - **`gateways` can hold `sumup`**, for an owner who has connected a SumUp account. Nothing else
+    changed shape.
 - **30** (2026-11-23)
   - **The setup guide has a social accounts step:** after "Add more events" (and before a
     non-seller's tickets), answered by any one of Facebook, Instagram, LinkedIn or X on the

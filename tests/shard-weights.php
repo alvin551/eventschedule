@@ -510,6 +510,7 @@ return [
     'tests/Feature/QueryGuardTest.php' => 2,
     'tests/Feature/QueueFailureHandlingTest.php' => 1,
     'tests/Feature/RazorpayGatewayTest.php' => 11,
+    'tests/Feature/SumUpGatewayTest.php' => 8,
     'tests/Feature/ReachBeyondOwnScheduleTest.php' => 1,
     'tests/Feature/RealtimeBeaconRenderTest.php' => 3,
     'tests/Feature/RealtimeBeaconTest.php' => 4,

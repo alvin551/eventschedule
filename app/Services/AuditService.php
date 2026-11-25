@@ -389,6 +389,7 @@ class AuditService
         'paypal_client_secret',
         'razorpay_key_secret',
         'razorpay_webhook_secret',
+        'sumup_api_key',
         'two_factor_secret',
         'two_factor_recovery_codes',
     ];
