@@ -3,6 +3,10 @@ name: Build Release
 on:
   workflow_dispatch:
 
+# The fork's own token publishes the release; upstream used a personal token in commit_secret.
+permissions:
+  contents: write
+
 jobs:
   # A release never ships a commit whose tests did not pass (owner, 2026-12-02: "make sure we never
   # ship a selfhost release if tests are failing"). This finds the Run Tests workflow's run for the
@@ -107,10 +111,10 @@ jobs:
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          token: "${{ secrets.commit_secret }}"
+          token: "${{ secrets.GITHUB_TOKEN }}"
           draft: false
           prerelease: false
           name: "Latest Release"
-          tag_name: "v1.0.155"
+          tag_name: "v1.0.155.1"
           files: |
             eventschedule.zip
