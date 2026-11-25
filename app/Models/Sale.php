@@ -59,6 +59,7 @@ class Sale extends Model
         'reminder_sent_at',
         'paypal_order_id',
         'paypal_pending_at',
+        'sumup_checkout_id',
         'confirmed_at',
     ];
 

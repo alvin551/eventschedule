@@ -239,7 +239,7 @@ class SettingsPageTest extends TestCase
         $this->assertStringNotContainsString(__('messages.connected'), $this->row($html, 'payment', 'paypal')['text']);
 
         // Every pane is on the page, closed, under the id the Help link and the gateway tests read.
-        foreach (['stripe', 'invoiceninja', 'payment-url', 'payfast', 'paypal', 'razorpay'] as $tab) {
+        foreach (['stripe', 'invoiceninja', 'payment-url', 'payfast', 'paypal', 'razorpay', 'sumup'] as $tab) {
             $this->assertMatchesRegularExpression('/<div id="payment-tab-'.$tab.'" class="event-subrow-body" hidden>/', $html);
         }
         $this->assertStringNotContainsString('ap-tab-container', $html, 'no strip of tabs is left inside any section');
@@ -728,19 +728,20 @@ class SettingsPageTest extends TestCase
         $this->assertSame(__('messages.settings_stripe_about'), $this->row($html, 'payment', 'stripe')['text']);
         $this->assertSame(__('messages.settings_invoiceninja_about'), $this->row($html, 'payment', 'invoiceninja')['text']);
         $this->assertSame(__('messages.settings_payment_url_about'), $this->row($html, 'payment', 'payment-url')['text']);
-        foreach (['stripe', 'invoiceninja', 'payment-url', 'payfast', 'paypal', 'razorpay'] as $tab) {
+        foreach (['stripe', 'invoiceninja', 'payment-url', 'payfast', 'paypal', 'razorpay', 'sumup'] as $tab) {
             $this->assertStringEndsNotWith('.', $this->row($html, 'payment', $tab)['text'], "{$tab}: a phrase, not a sentence");
         }
         $this->assertSame(__('messages.settings_payfast_about'), $this->row($html, 'payment', 'payfast')['text']);
         $this->assertSame(__('messages.settings_paypal_about'), $this->row($html, 'payment', 'paypal')['text']);
         $this->assertSame(__('messages.settings_razorpay_about'), $this->row($html, 'payment', 'razorpay')['text']);
+        $this->assertSame(__('messages.settings_sumup_about'), $this->row($html, 'payment', 'sumup')['text']);
         $this->assertStringContainsString('.event-subrow[aria-expanded="true"] .event-row-summary.is-empty', $html, 'an open row does not say it twice');
         $this->assertMatchesRegularExpression('/data-tab="stripe"[^>]*>.*?<span class="event-row-summary\s+is-empty"/s', $section, 'said quietly: it is not a state');
         $this->assertStringContainsString(__('messages.settings_payment_per_event'), $section);
 
         // A form that connects something says so on its button, and saves once it is connected.
         $submit = fn (string $html, string $tab) => preg_match('/<div id="payment-tab-'.$tab.'".*?<button[^>]*type="submit"[^>]*>\s*([^<]+?)\s*<\/button>/s', $html, $m) ? $m[1] : null;
-        foreach (['invoiceninja', 'payment-url', 'payfast', 'paypal', 'razorpay'] as $tab) {
+        foreach (['invoiceninja', 'payment-url', 'payfast', 'paypal', 'razorpay', 'sumup'] as $tab) {
             $this->assertSame(__('messages.connect'), $submit($section, $tab), "{$tab}: nothing to save over yet");
         }
         $connected = $this->section($this->page($this->connected($this->createOwner())), 'section-payment-methods');

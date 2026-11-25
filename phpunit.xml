@@ -122,6 +122,9 @@
         <env name="RAZORPAY_KEY_ID" value="" force="true"/>
         <env name="RAZORPAY_KEY_SECRET" value="" force="true"/>
         <env name="RAZORPAY_WEBHOOK_SECRET" value="" force="true"/>
+        <env name="SUMUP_API_KEY" value="" force="true"/>
+        <env name="SUMUP_MERCHANT_CODE" value="" force="true"/>
+        <env name="SUMUP_CURRENCY" value="" force="true"/>
         <env name="DEFAULT_PAYMENT_METHOD" value="" force="true"/>
         <!-- The homepage poster wall renders straight from the database under test. The `array`
              cache store survives RefreshDatabase within a process, so a cached wall would

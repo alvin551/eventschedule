@@ -16,8 +16,8 @@ class CredentialField
 {
     /**
      * @param  string  $label  translation key, not a literal
-     * @param  string  $type  text|password|toggle|multiselect
-     * @param  array<string, string>  $options  multiselect only, as value => already-translated label
+     * @param  string  $type  text|password|toggle|multiselect|select
+     * @param  array<string, string>  $options  multiselect and select only, as value => already-translated label
      * @param  string|null  $help  translation key for the hint under the input
      * @param  bool  $secret  render as a password input and never echo the stored value back
      * @param  string|null  $copy  a value the owner has to paste somewhere else, such as the webhook

@@ -4172,7 +4172,7 @@
           "payment_method": {
             "type": "string",
             "nullable": true,
-            "enum": ["cash", "stripe", "paypal", "invoiceninja", "payment_url", "payfast", "razorpay", null],
+            "enum": ["cash", "stripe", "paypal", "invoiceninja", "payment_url", "payfast", "razorpay", "sumup", null],
             "description": "Payment method for ticket sales"
           },
           "ticket_preset_id": {
@@ -4415,7 +4415,7 @@
           },
           "payment_method": {
             "type": "string",
-            "enum": ["cash", "stripe", "paypal", "invoiceninja", "payment_url", "payfast", "razorpay", "manual"],
+            "enum": ["cash", "stripe", "paypal", "invoiceninja", "payment_url", "payfast", "razorpay", "sumup", "manual"],
             "description": "Payment method for ticket sales"
           },
           "payment_instructions": {

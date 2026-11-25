@@ -92,6 +92,19 @@
                     <p class="text-xs text-gray-500 dark:text-gray-400 mt-2">{{ __($field->help) }}</p>
                 @endif
 
+            @elseif ($field->type === 'select')
+                <x-input-label :for="$gatewayKey . '_' . $field->name" :value="__($field->label)" />
+                <select id="{{ $gatewayKey . '_' . $field->name }}" name="{{ $field->name }}"
+                    class="mt-1 block w-full border-[rgb(var(--ap-border-strong))] dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-0 rounded-xl"
+                    @required($field->required) @disabled(is_demo_mode())>
+                    @foreach ($field->options as $optionValue => $optionLabel)
+                        <option value="{{ $optionValue }}" @selected((string) old($field->name, $user->{$field->name}) === (string) $optionValue)>{{ $optionLabel }}</option>
+                    @endforeach
+                </select>
+                @if ($field->help)
+                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">{{ __($field->help) }}</p>
+                @endif
+
             @else
                 <x-input-label :for="$gatewayKey . '_' . $field->name" :value="__($field->label)" />
                 @if ($field->copy)

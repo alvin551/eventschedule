@@ -85,6 +85,17 @@ abstract class PaymentGatewayDriver
     }
 
     /**
+     * supportsCurrency() for one owner's connection. The default is the gateway-wide answer, which is
+     * right for a gateway that settles the same currencies for every account; a gateway whose
+     * account settles ONE currency of the owner's choosing (SumUp) answers for that account, so the
+     * event form does not offer it on an event priced in another.
+     */
+    public function supportsCurrencyFor(string $currencyCode, ?User $owner): bool
+    {
+        return $this->supportsCurrency($currencyCode);
+    }
+
+    /**
      * Gateway-imposed bounds on a single payment, in major units, as [min, max] with null for "no
      * bound". Enforced before the owner can pick the gateway and before a buyer is sent to it, so a
      * gateway with a floor (Payfast will not take under R5) fails as a setup error rather than as an

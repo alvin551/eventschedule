@@ -26,6 +26,7 @@
             <x-doc-nav-link href="#payfast">Payfast</x-doc-nav-link>
             <x-doc-nav-link href="#paypal">PayPal</x-doc-nav-link>
             <x-doc-nav-link href="#razorpay">Razorpay</x-doc-nav-link>
+            <x-doc-nav-link href="#sumup">SumUp</x-doc-nav-link>
             <x-doc-nav-link href="#payouts">When You Are Paid</x-doc-nav-link>
         </x-doc-nav-group>
         {{-- The four entries below hold several sections each on the settings page, so each is
@@ -434,10 +435,32 @@
             For why the webhook matters and what to do without one, see <a href="{{ route('marketing.docs.tickets') }}#razorpay-webhook" class="doc-link">Razorpay's webhook</a>; for the checkouts Razorpay refuses and how refunds work, see <a href="{{ route('marketing.docs.tickets') }}#razorpay-refused" class="doc-link">Razorpay in Selling Tickets</a>.
         </p>
 
+        <h3 id="sumup" class="doc-subheading">SumUp</h3>
+        <p class="text-gray-600 dark:text-gray-300 mb-4">
+            <x-link href="https://www.sumup.com" target="_blank">SumUp</x-link> takes card payments on its own hosted checkout page and releases the ticket on its own once the buyer has paid. Buyers pay on SumUp's page and come straight back, and we check every payment with SumUp itself before marking a sale paid. A SumUp account settles in one currency, so SumUp appears only on events priced in the currency you choose here.
+        </p>
+        <div class="doc-fields">
+            <div class="doc-field">
+                <h4 class="font-semibold text-gray-900 dark:text-white mb-2">What to enter</h4>
+                <p class="text-sm text-gray-500 dark:text-gray-400">Your <strong class="text-gray-900 dark:text-white">Merchant code</strong>, which starts with <code>M</code> and is shown on your SumUp profile; a secret <strong class="text-gray-900 dark:text-white">API key</strong> from the <x-link href="https://developer.sumup.com" target="_blank">SumUp Developer Portal</x-link>, which starts with <code class="doc-inline-code">sup_sk_</code> and needs permission to create checkouts and refunds; and the <strong class="text-gray-900 dark:text-white">Account currency</strong> your SumUp account settles in. SumUp shows the key only once.</p>
+            </div>
+            <div class="doc-field">
+                <h4 class="font-semibold text-gray-900 dark:text-white mb-2">No webhook to set up</h4>
+                <p class="text-sm text-gray-500 dark:text-gray-400">SumUp tells us about each payment at an address that is part of the checkout itself, so there is nothing to add in SumUp's dashboard and no webhook secret to paste. A buyer who pays but never comes back from SumUp's page still gets their ticket, and a checkout nobody finishes gives its seats back when SumUp reports it expired, about half an hour later. The site must be reachable from the internet for that message to arrive; the buyer's own return confirms a payment even where it cannot.</p>
+            </div>
+            <div class="doc-field">
+                <h4 class="font-semibold text-gray-900 dark:text-white mb-2">"Provided by this installation"</h4>
+                <p class="text-sm text-gray-500 dark:text-gray-400">On a selfhosted site, the administrator can set up one SumUp account for everyone, exactly as with Payfast, PayPal and Razorpay. If you see this, you can start selling immediately and there is nothing to fill in - payments settle into the site's account. Enter your own details to be paid into your own account instead, and disconnect them again to go back.</p>
+            </div>
+        </div>
+        <p class="text-gray-600 dark:text-gray-300 mb-6">
+            For the checkouts SumUp refuses and how refunds work, see <a href="{{ route('marketing.docs.tickets') }}#sumup-refused" class="doc-link">SumUp in Selling Tickets</a>.
+        </p>
+
         <div class="doc-callout doc-callout-info">
             <div class="doc-callout-title">Which method to choose</div>
-            <p>One payment method is enough. Stripe, PayPal, Payfast and Razorpay all confirm payment and deliver the ticket without any manual step, so pick whichever of them works where you are. Invoice Ninja marks the sale paid once the invoice is paid, through the webhook it registers when you connect. With a payment link, you mark each sale paid yourself.</p>
-            <p class="mt-3">Refunds differ too. A Stripe, PayPal or Razorpay sale can be refunded in full or in part from the Sales page, and the money goes back through the provider. For every other method, <strong class="text-gray-900 dark:text-white">Mark as Refunded</strong> records a refund you have made yourself. See <a href="{{ route('marketing.docs.tickets') }}#managing-sales" class="doc-link">Managing Sales</a>.</p>
+            <p>One payment method is enough. Stripe, PayPal, Payfast, Razorpay and SumUp all confirm payment and deliver the ticket without any manual step, so pick whichever of them works where you are. Invoice Ninja marks the sale paid once the invoice is paid, through the webhook it registers when you connect. With a payment link, you mark each sale paid yourself.</p>
+            <p class="mt-3">Refunds differ too. A Stripe, PayPal, Razorpay or SumUp sale can be refunded in full or in part from the Sales page, and the money goes back through the provider. For every other method, <strong class="text-gray-900 dark:text-white">Mark as Refunded</strong> records a refund you have made yourself. See <a href="{{ route('marketing.docs.tickets') }}#managing-sales" class="doc-link">Managing Sales</a>.</p>
         </div>
 
         <h3 id="payouts" class="doc-subheading">When you are paid</h3>

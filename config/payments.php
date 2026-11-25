@@ -30,6 +30,7 @@ return [
         'payfast' => App\Services\Payments\Gateways\PayfastGateway::class,
         'paypal' => App\Services\Payments\Gateways\PayPalGateway::class,
         'razorpay' => App\Services\Payments\Gateways\RazorpayGateway::class,
+        'sumup' => App\Services\Payments\Gateways\SumUpGateway::class,
     ],
 
     'payfast' => [
@@ -137,6 +138,36 @@ return [
         'key_id' => env('RAZORPAY_KEY_ID'),
         'key_secret' => env('RAZORPAY_KEY_SECRET'),
         'webhook_secret' => env('RAZORPAY_WEBHOOK_SECRET'),
+    ],
+
+    'sumup' => [
+
+        /*
+         * Installation-wide credentials, read by SumUpGateway::platformCredentials().
+         *
+         * Selfhost only, and a DEFAULT rather than an override, as for PayPal and Razorpay. There is
+         * no webhook secret to set: SumUp's notification carries nothing to verify, so both the
+         * notification and the buyer's return re-read the checkout from SumUp with the API key, and
+         * the key is the only secret. The merchant code is the account the money reaches and the
+         * currency is the one that account settles in: a SumUp checkout is made in one currency, so
+         * the gateway is offered only on events priced in it.
+         */
+        'api_key' => env('SUMUP_API_KEY'),
+        'merchant_code' => env('SUMUP_MERCHANT_CODE'),
+        'currency' => env('SUMUP_CURRENCY') ?: 'GBP',
+
+        /*
+         * The currencies SumUp's Checkouts API takes, minus three.
+         *
+         * SumUp lists BRL, CHF, CLP, COP, CZK, DKK, EUR, GBP, HRK, HUF, NOK, PLN, RON, SEK and USD.
+         * CLP, COP and HUF are LEFT OUT for the reason the PayPal list above gives for HUF: the
+         * pricing path produces two-decimal amounts whatever the currency, a refund is sent to SumUp
+         * in minor units, and a currency whose minor unit is not a hundredth would reconcile wrong.
+         * Every currency here has two decimals, which is what SumUpGateway::refund() relies on.
+         */
+        'currencies' => [
+            'BRL', 'CHF', 'CZK', 'DKK', 'EUR', 'GBP', 'HRK', 'NOK', 'PLN', 'RON', 'SEK', 'USD',
+        ],
     ],
 
     /*

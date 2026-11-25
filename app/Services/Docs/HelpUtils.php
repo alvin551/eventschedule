@@ -202,6 +202,7 @@ class HelpUtils
                 'payment-tab-payfast' => '/docs/account-settings#payfast',
                 'payment-tab-paypal' => '/docs/account-settings#paypal',
                 'payment-tab-razorpay' => '/docs/account-settings#razorpay',
+                'payment-tab-sumup' => '/docs/account-settings#sumup',
                 // A tab that holds several sections opens the guide at the first of them; pressing
                 // inside one of its sections moves Help to that section (layouts/navigation).
                 'section-security' => '/docs/account-settings#password',

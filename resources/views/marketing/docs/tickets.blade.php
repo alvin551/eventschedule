@@ -32,6 +32,7 @@
             <x-doc-nav-link href="#payfast">Payfast</x-doc-nav-link>
             <x-doc-nav-link href="#paypal">PayPal</x-doc-nav-link>
             <x-doc-nav-link href="#razorpay">Razorpay</x-doc-nav-link>
+            <x-doc-nav-link href="#sumup">SumUp</x-doc-nav-link>
         </x-doc-nav-group>
         <x-doc-nav-link href="#installments">Installment Payments</x-doc-nav-link>
         <x-doc-nav-link href="#checkout">Checkout</x-doc-nav-link>
@@ -607,6 +608,12 @@
                         <td>Refund Ticket, in full or in part</td>
                         <td>Yes</td>
                     </tr>
+                    <tr>
+                        <td><a href="#sumup" class="doc-link">SumUp</a></td>
+                        <td>By card on SumUp's hosted checkout page. The ticket is issued as soon as the buyer returns. Offered on events priced in the currency your SumUp account settles in.</td>
+                        <td>Refund Ticket, in full or in part</td>
+                        <td>Yes</td>
+                    </tr>
                 </tbody>
             </table>
         </div>
@@ -752,7 +759,7 @@
         <p class="text-gray-600 dark:text-gray-300 mb-6">Two more outcomes are worth recognising. A buyer who approves the payment, closes the tab and comes back much later may find the reservation has already expired; nothing is charged in that case. And if PayPal reports a total that does not match the order, the sale is held as an <strong class="text-gray-900 dark:text-white">amount mismatch</strong> for you to look at rather than being completed: the money is with PayPal and the ticket is not issued, so it needs a person.</p>
 
         <h4 class="font-semibold text-gray-900 dark:text-white mb-2">Refunds</h4>
-        <p class="text-gray-600 dark:text-gray-300 mb-6">PayPal is one of three methods (Stripe and Razorpay are the others) where <strong class="text-gray-900 dark:text-white">Refund Ticket</strong> on the Sales page sends the money back for you. You can return the whole amount or part of it, and the sale's PayPal reference is shown there as a link into your PayPal activity. Refund from the Sales page rather than from PayPal itself: a refund made in your PayPal account is not reported back, so the sale stays paid and its ticket keeps scanning. See <a href="#refunds" class="doc-link">Refunds</a> for partial refunds and for what happens when a refund cannot be confirmed.</p>
+        <p class="text-gray-600 dark:text-gray-300 mb-6">PayPal is one of four methods (Stripe, Razorpay and SumUp are the others) where <strong class="text-gray-900 dark:text-white">Refund Ticket</strong> on the Sales page sends the money back for you. You can return the whole amount or part of it, and the sale's PayPal reference is shown there as a link into your PayPal activity. Refund from the Sales page rather than from PayPal itself: a refund made in your PayPal account is not reported back, so the sale stays paid and its ticket keeps scanning. See <a href="#refunds" class="doc-link">Refunds</a> for partial refunds and for what happens when a refund cannot be confirmed.</p>
 
         <h4 class="font-semibold text-gray-900 dark:text-white mb-2">What PayPal does not do</h4>
         <p class="text-gray-600 dark:text-gray-300 mb-6">PayPal cannot offer monthly installments, which need a card the gateway can charge again later, and gift cards cannot be sold through it. It is also not offered on events priced in Hungarian forints, Japanese yen or New Taiwan dollars. Everything else works normally (promo codes, add-ons, volume discounts, per-attendee tickets), and unlike Payfast a PayPal event <em>can</em> be combined with others in the <a href="#cart" class="doc-link">multi-event cart</a>, because the whole basket is taken as one payment.</p>
@@ -773,6 +780,19 @@
 
         <h4 class="font-semibold text-gray-900 dark:text-white mb-2">What Razorpay does not do</h4>
         <p class="text-gray-600 dark:text-gray-300 mb-6">Razorpay cannot offer monthly installments, which need a card the gateway can charge again later, and gift cards cannot be sold through it. Everything else works normally (promo codes, add-ons, volume discounts, per-attendee tickets), and like PayPal a Razorpay event <em>can</em> be combined with others in the <a href="#cart" class="doc-link">multi-event cart</a>, because the whole basket is taken as one payment.</p>
+
+        <h3 id="sumup" class="doc-subheading">SumUp</h3>
+        <p class="text-gray-600 dark:text-gray-300 mb-6"><x-link href="https://www.sumup.com" target="_blank">SumUp</x-link> is a card gateway many small venues and organizers in the UK and Europe already have for the door. Buyers pay on SumUp's hosted checkout page and come straight back to their ticket; we check each payment with SumUp before marking the sale paid. A SumUp account settles in one currency, so SumUp appears in the <strong class="text-gray-900 dark:text-white">Payment</strong> row of events priced in that currency and nowhere else. You connect it once with a merchant code, an API key and the account's currency: see <a href="{{ route('marketing.docs.account_settings') }}#sumup" class="doc-link">SumUp in Account Settings</a>.</p>
+
+        <h4 id="sumup-refused" class="font-semibold text-gray-900 dark:text-white mb-2">When a SumUp checkout is refused</h4>
+        <p class="text-gray-600 dark:text-gray-300 mb-4">Some orders never reach SumUp's page: an event priced in a currency your SumUp account does not settle, and an order for which SumUp could not create a checkout page, where the buyer is asked to try again in a moment. In both cases the buyer is returned to the ticket page with a message and the seats go straight back on sale, so nothing is lost. A buyer whose card is declined, or who backs out of SumUp's page, is returned the same way. An event can also keep SumUp selected after its currency is changed; it then shows in the dropdown marked <em>no longer available</em> until you pick something else.</p>
+        <p class="text-gray-600 dark:text-gray-300 mb-6">If SumUp reports a total that does not match the order, the sale is held as an <strong class="text-gray-900 dark:text-white">amount mismatch</strong> for you to look at rather than being completed: the money is with SumUp and the ticket is not issued, so it needs a person.</p>
+
+        <h4 class="font-semibold text-gray-900 dark:text-white mb-2">Refunds</h4>
+        <p class="text-gray-600 dark:text-gray-300 mb-6"><strong class="text-gray-900 dark:text-white">Refund Ticket</strong> on the Sales page sends the money back through SumUp, in full or in part. Refund from the Sales page rather than from SumUp itself: a refund made in your SumUp account is not reported back, so the sale stays paid and its ticket keeps scanning. A sale you marked paid by hand has no SumUp payment behind it, so it shows <strong class="text-gray-900 dark:text-white">Mark as Refunded</strong> instead.</p>
+
+        <h4 class="font-semibold text-gray-900 dark:text-white mb-2">What SumUp does not do</h4>
+        <p class="text-gray-600 dark:text-gray-300 mb-6">SumUp cannot offer monthly installments, which need a card the gateway can charge again later, and gift cards cannot be sold through it. Everything else works normally (promo codes, add-ons, volume discounts, per-attendee tickets), and like PayPal a SumUp event <em>can</em> be combined with others in the <a href="#cart" class="doc-link">multi-event cart</a>, because the whole basket is taken as one payment.</p>
     </section>
 
     <!-- Installments -->
