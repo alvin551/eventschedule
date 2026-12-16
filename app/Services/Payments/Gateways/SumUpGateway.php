@@ -9,7 +9,7 @@ use App\Services\Payments\CheckoutContext;
 use App\Services\Payments\CredentialField;
 use App\Services\Payments\PaymentGatewayDriver;
 use App\Services\Payments\SumUp\SumUpClient;
-use App\Services\SaleSettlementService;
+use App\Services\Ticketing\SaleSettlementService;
 use App\Utils\UrlUtils;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;

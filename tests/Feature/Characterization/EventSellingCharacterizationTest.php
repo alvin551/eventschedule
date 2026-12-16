@@ -367,7 +367,7 @@ class EventSellingCharacterizationTest extends TestCase
         $this->assertSame([5, 10, 20], EventSelling::defaultDonationAmounts('XXX'));
         $this->assertSame([20, 50, 100], EventSelling::allDefaultDonationAmounts()['ILS']);
         $this->assertCount(28, EventSelling::allDefaultDonationAmounts());
-        $this->assertSame(['stripe', 'paypal', 'payfast', 'razorpay'], Event::DONATION_GATEWAYS);
+        $this->assertSame(['stripe', 'paypal', 'payfast', 'razorpay', 'sumup'], Event::DONATION_GATEWAYS);
 
         $this->assertSame([10.0, 20.0, 30.0], (new EventSelling($this->event(['donation_amounts' => [10, 10, 0, -5, '20', 30, 40]])))->donationAmounts());
         $this->assertSame([500, 1000, 3000], (new EventSelling($this->event(['ticket_currency_code' => 'JPY'])))->donationAmounts());
