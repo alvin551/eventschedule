@@ -3638,7 +3638,8 @@
                         "donation_amount": "5.000",
                         "promoter_link_id": "promoter_links#2",
                         "language_code": "fr",
-                        "origin": "restore"
+                        "origin": "restore",
+                        "sumup_checkout_id": null
                     },
                     {
                         "id": "sales#6",
@@ -3690,7 +3691,8 @@
                         "donation_amount": null,
                         "promoter_link_id": null,
                         "language_code": null,
-                        "origin": "restore"
+                        "origin": "restore",
+                        "sumup_checkout_id": null
                     },
                     {
                         "id": "sales#7",
@@ -3742,7 +3744,8 @@
                         "donation_amount": null,
                         "promoter_link_id": null,
                         "language_code": null,
-                        "origin": "restore"
+                        "origin": "restore",
+                        "sumup_checkout_id": null
                     },
                     {
                         "id": "sales#8",
@@ -3794,7 +3797,8 @@
                         "donation_amount": null,
                         "promoter_link_id": null,
                         "language_code": null,
-                        "origin": "restore"
+                        "origin": "restore",
+                        "sumup_checkout_id": null
                     }
                 ]
             },
@@ -7563,7 +7567,8 @@
                         "donation_amount": "5.000",
                         "promoter_link_id": "promoter_links#2",
                         "language_code": "fr",
-                        "origin": "restore"
+                        "origin": "restore",
+                        "sumup_checkout_id": null
                     },
                     {
                         "id": "sales#6",
@@ -7615,7 +7620,8 @@
                         "donation_amount": null,
                         "promoter_link_id": null,
                         "language_code": null,
-                        "origin": "restore"
+                        "origin": "restore",
+                        "sumup_checkout_id": null
                     },
                     {
                         "id": "sales#7",
@@ -7667,7 +7673,8 @@
                         "donation_amount": null,
                         "promoter_link_id": null,
                         "language_code": null,
-                        "origin": "restore"
+                        "origin": "restore",
+                        "sumup_checkout_id": null
                     },
                     {
                         "id": "sales#8",
@@ -7719,7 +7726,8 @@
                         "donation_amount": null,
                         "promoter_link_id": null,
                         "language_code": null,
-                        "origin": "restore"
+                        "origin": "restore",
+                        "sumup_checkout_id": null
                     }
                 ]
             },
@@ -11559,7 +11567,8 @@
                         "donation_amount": "5.000",
                         "promoter_link_id": "promoter_links#2",
                         "language_code": "fr",
-                        "origin": "restore"
+                        "origin": "restore",
+                        "sumup_checkout_id": null
                     },
                     {
                         "id": "sales#6",
@@ -11611,7 +11620,8 @@
                         "donation_amount": null,
                         "promoter_link_id": null,
                         "language_code": null,
-                        "origin": "restore"
+                        "origin": "restore",
+                        "sumup_checkout_id": null
                     },
                     {
                         "id": "sales#7",
@@ -11663,7 +11673,8 @@
                         "donation_amount": null,
                         "promoter_link_id": null,
                         "language_code": null,
-                        "origin": "restore"
+                        "origin": "restore",
+                        "sumup_checkout_id": null
                     },
                     {
                         "id": "sales#8",
@@ -11715,7 +11726,8 @@
                         "donation_amount": null,
                         "promoter_link_id": null,
                         "language_code": null,
-                        "origin": "restore"
+                        "origin": "restore",
+                        "sumup_checkout_id": null
                     }
                 ]
             },
