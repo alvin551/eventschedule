@@ -7,6 +7,8 @@ on:
   pull_request:
     branches:
       - main
+  # The fork starts Run Tests by hand on a branch before it reaches main.
+  workflow_dispatch:
 
 jobs:
   security-audit:
