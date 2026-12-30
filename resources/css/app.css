@@ -493,6 +493,43 @@ html[data-theme="carbon"] select:not([multiple]):not([size]:not([size="1"])) {
     padding-left: 0.25ch;
 }
 
+/* The month menu draws one arrow, our chevron, at its end and clear of the month's name.
+ * flatpickr gives the menu `background: transparent` and its native arrow; the shorthand sets the
+ * background to repeat, so the chevron the select rule above puts back was tiled across the menu,
+ * over the name and beside the native arrow. The fields' own look (the layout's padding and type
+ * size for every select and input, with !important, the 5rem floor, the corners, the recessed
+ * shadow, a dark field's ground) is flatpickr's again here, for the year beside it too, with room
+ * at the menu's end for the chevron. A focused one keeps the focus ring. */
+.flatpickr-calendar .flatpickr-current-month select.flatpickr-monthDropdown-months {
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    appearance: none;
+    background-color: transparent;
+    background-repeat: no-repeat;
+    background-size: 1em 1em;
+    background-position: right 0 center;
+    padding: 0 1.25em 0 0.5ch !important;
+    font-size: inherit !important;
+    line-height: inherit !important;
+    min-width: 0;
+    border-radius: 0;
+}
+[dir="rtl"] .flatpickr-calendar .flatpickr-current-month select.flatpickr-monthDropdown-months {
+    background-position: left 0 center;
+    padding: 0 0.5ch 0 1.25em !important;
+}
+.flatpickr-calendar .flatpickr-current-month .numInputWrapper input.cur-year {
+    padding: 0 !important;
+    padding-inline-start: 0.5ch !important;
+    font-size: inherit !important;
+    line-height: inherit !important;
+    border-radius: 0;
+}
+.flatpickr-calendar .flatpickr-current-month select.flatpickr-monthDropdown-months:not(:focus),
+.flatpickr-calendar .flatpickr-current-month .numInputWrapper input.cur-year:not(:focus) {
+    box-shadow: none;
+}
+
 /* Flatpickr input reset - prevent global inset shadow on calendar inputs */
 .flatpickr-calendar input,
 .flatpickr-calendar select {
@@ -1564,17 +1601,6 @@ div.EasyMDEContainer.es-editor .editor-toolbar .es-editor-modes > button[aria-pr
     border-radius: 9999px;
     z-index: 1;
     pointer-events: none;
-}
-
-/* The sign-in pages' roomy card (the layout sets it when a page has a top bar): flat, and lifted
-   off the page by the 2026-11 design's soft blue shadow (--ap-shadow-lift, a plain deep shadow
-   in dark mode) rather than a grey edge. */
-.auth-card.auth-card-roomy {
-    background: rgb(var(--ap-surface));
-    box-shadow: var(--ap-shadow-lift);
-}
-.auth-card.auth-card-roomy::before {
-    display: none;
 }
 
 /* In dark mode panels carry no border - the shadow does the separation. Kept

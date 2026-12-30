@@ -81,7 +81,12 @@ class ReleaseZipTrimTest extends TestCase
         'config/docs.php' => 'the user guide',
         'resources/views/components/doc-screenshot.blade.php' => 'the user guide',
         'resources/views/components/marketing/feature-banner.blade.php' => 'a marketing page',
+        'resources/views/components/daylight/squares.blade.php' => 'a marketing page',
         'resources/views/components/marketing/example-link.blade.php' => 'a marketing page',
+        // The daylight pages' pictures: their views are left out with them.
+        'app/View/Marketing/DaylightHome.php' => 'the marketing homepage',
+        'app/View/Marketing/UseCasesPage.php' => 'a marketing page',
+        'app/View/Marketing/PosterRows.php' => 'a marketing page',
         // The /examples page (MarketingController::demos()).
         'app/Services/Marketing/ExampleSchedules.php' => 'the /examples page',
         // The blog's share pictures and the blog writer (nexus only).

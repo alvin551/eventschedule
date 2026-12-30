@@ -5,23 +5,25 @@ namespace App\Services\Payments\Gateways;
 use App\Models\Sale;
 use App\Models\SaleInstallment;
 use App\Models\User;
+use App\Services\Payments\BuyerReturn;
 use App\Services\Payments\CheckoutContext;
 use App\Services\Payments\CredentialField;
+use App\Services\Payments\NextPage;
 use App\Services\Payments\PaymentGatewayDriver;
 use App\Services\Payments\Razorpay\RazorpayClient;
 use App\Services\Payments\Razorpay\RazorpayRefundNotSent;
+use App\Services\Payments\WebhookAnswer;
+use App\Services\Payments\WebhookNotice;
 use App\Services\Ticketing\SaleSettlementService;
 use App\Utils\MoneyUtils;
 use App\Utils\UrlUtils;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
-use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
-use Symfony\Component\HttpFoundation\Response;
 
 /**
  * Razorpay, for INR events.
@@ -307,13 +309,13 @@ class RazorpayGateway extends PaymentGatewayDriver
         ];
     }
 
-    public function credentialRules(): array
+    public function credentialRules(?User $owner): array
     {
         return [
             // Constrained to Razorpay's real shape: the key id is echoed into the event dropdown's
             // option text inside a Vue mount, the same sink PayfastGateway guards its merchant id for.
             'razorpay_key_id' => ['required', 'string', 'max:64', 'regex:/^rzp_(test|live)_[A-Za-z0-9]+$/'],
-            'razorpay_key_secret' => [$this->requiredUnlessStored('razorpay_key_secret'), 'string', 'max:128'],
+            'razorpay_key_secret' => [$this->requiredUnlessStored('razorpay_key_secret', $owner), 'string', 'max:128'],
             'razorpay_webhook_secret' => ['nullable', 'string', 'max:128'],
         ];
     }
@@ -331,10 +333,12 @@ class RazorpayGateway extends PaymentGatewayDriver
      * store them anyway and say they were not checked - refusing good keys because a third party is
      * down is the worse error.
      */
-    public function saveCredentials(User $owner, array $input): void
+    public function saveCredentials(User $owner, array $input): ?string
     {
         $keyId = (string) ($input['razorpay_key_id'] ?? $owner->razorpay_key_id);
         $secret = (string) ($input['razorpay_key_secret'] ?? '') ?: (string) $owner->razorpay_key_secret;
+
+        $caveat = null;
 
         if ($keyId !== '' && $secret !== '') {
             $status = (new RazorpayClient([
@@ -349,7 +353,7 @@ class RazorpayGateway extends PaymentGatewayDriver
             }
 
             if ($status === null || $status >= 500 || $status === 429) {
-                session()->flash('warning', __('messages.razorpay_credentials_unverified'));
+                $caveat = __('messages.razorpay_credentials_unverified');
             }
         }
 
@@ -368,6 +372,8 @@ class RazorpayGateway extends PaymentGatewayDriver
         }
 
         parent::saveCredentials($owner, $input);
+
+        return $caveat;
     }
 
     /**
@@ -398,7 +404,7 @@ class RazorpayGateway extends PaymentGatewayDriver
 
     // ---------------------------------------------------------------- checkout
 
-    public function startCheckout(CheckoutContext $context): Response
+    public function startCheckout(CheckoutContext $context): NextPage
     {
         $sale = $context->sale;
         $credentials = $this->credentialsFor($context->owner());
@@ -449,7 +455,7 @@ class RazorpayGateway extends PaymentGatewayDriver
         // over the phone), and no webhook told us. Settled now from Razorpay's own answer, never
         // charged again and never released.
         if ($found['state'] === 'paid') {
-            return $this->redirectToPurchaseLanding($sale, $sale->event, $context->isEmbed);
+            return $this->purchaseLanding($sale, $sale->event, $context->isEmbed);
         }
 
         // A link of this sale's may still be payable and Razorpay could not be asked. Neither a
@@ -461,7 +467,7 @@ class RazorpayGateway extends PaymentGatewayDriver
         }
 
         if ($found['state'] === 'open') {
-            return redirect($found['url']);
+            return NextPage::at($found['url']);
         }
 
         $expireBy = $this->linkExpiresAt($sale);
@@ -519,7 +525,7 @@ class RazorpayGateway extends PaymentGatewayDriver
 
         $this->rememberLink($sale, (string) ($link['id'] ?? ''), $amountMinor, $expireBy);
 
-        return redirect($url);
+        return NextPage::at($url);
     }
 
     private function linkCacheKey(Sale $sale): string
@@ -647,7 +653,7 @@ class RazorpayGateway extends PaymentGatewayDriver
      * now, and its page says so and offers to book again. startCheckout() has already sent the guest
      * to any link of theirs that is still open, so nothing released here can still be paid.
      */
-    private function refuseTooLate(Sale $sale): Response
+    private function refuseTooLate(Sale $sale): NextPage
     {
         Log::info('Razorpay checkout refused: too little of the hold left', ['sale_id' => $sale->id]);
 
@@ -657,7 +663,7 @@ class RazorpayGateway extends PaymentGatewayDriver
 
         $this->releaseAbandonedSale($sale, 'razorpay_too_late');
 
-        return redirect($this->appointmentManageUrl($sale))->with('error', __('messages.razorpay_too_late_to_pay'));
+        return NextPage::at($this->appointmentManageUrl($sale))->saying('error', __('messages.razorpay_too_late_to_pay'));
     }
 
     // -------------------------------------------------------------- settlement
@@ -671,15 +677,15 @@ class RazorpayGateway extends PaymentGatewayDriver
      * that reached a sale whose seats have gone back, or a second payment for a sale already paid, is
      * reported from here too - not only from the webhook an owner may not have set up.
      */
-    public function handleReturn(Request $request, Sale $sale): Response
+    public function handleReturn(BuyerReturn $return, Sale $sale): NextPage
     {
-        $landing = fn () => $this->redirectToPurchaseLanding($sale, $sale->event, $request->boolean('embed'));
+        $landing = fn () => $this->purchaseLanding($sale, $sale->event, $return->isEmbed);
 
-        $linkId = (string) $request->query('razorpay_payment_link_id', '');
-        $referenceId = (string) $request->query('razorpay_payment_link_reference_id', '');
-        $status = (string) $request->query('razorpay_payment_link_status', '');
-        $paymentId = (string) $request->query('razorpay_payment_id', '');
-        $signature = (string) $request->query('razorpay_signature', '');
+        $linkId = $return->query('razorpay_payment_link_id');
+        $referenceId = $return->query('razorpay_payment_link_reference_id');
+        $status = $return->query('razorpay_payment_link_status');
+        $paymentId = $return->query('razorpay_payment_id');
+        $signature = $return->query('razorpay_signature');
 
         if ($linkId === '' || $status !== 'paid') {
             Log::info('Razorpay return without a paid link', ['sale_id' => $sale->id, 'status' => $status]);
@@ -727,25 +733,25 @@ class RazorpayGateway extends PaymentGatewayDriver
      * to payment_link.paid and payment_link.expired. Arrives with no sale in the URL; the sale is
      * found from the link's notes.
      */
-    public function handleWebhook(Request $request, ?Sale $sale): Response
+    public function handleWebhook(WebhookNotice $notice, ?Sale $sale): WebhookAnswer
     {
-        $payload = (array) $request->json()->all();
+        $payload = $notice->payload;
 
         // Not something we act on. 2xx rather than an error: Razorpay disables a webhook that keeps
         // failing, and the account may be subscribed to more than this app needs.
         if (! in_array($payload['event'] ?? null, self::WEBHOOK_EVENTS, true)) {
-            return response()->noContent();
+            return WebhookAnswer::received();
         }
 
         $sale ??= $this->saleFromWebhook($payload);
 
         // Not a link this app made (the account may take payments elsewhere), or not a Razorpay sale.
         if (! $sale || $sale->payment_method !== $this->key()) {
-            return response()->noContent();
+            return WebhookAnswer::received();
         }
 
-        $signature = (string) $request->header('X-Razorpay-Signature', '');
-        $rawBody = $request->getContent();
+        $signature = $notice->header('X-Razorpay-Signature');
+        $rawBody = $notice->body;
         $linkId = (string) ($payload['payload']['payment_link']['entity']['id'] ?? '');
         $paymentId = (string) ($payload['payload']['payment']['entity']['id'] ?? '');
         $anySecret = false;
@@ -768,7 +774,7 @@ class RazorpayGateway extends PaymentGatewayDriver
                 // Genuine, but Razorpay's API did not answer. A non-2xx earns a retry.
                 Log::warning('Razorpay webhook verified but the link could not be fetched', ['sale_id' => $sale->id]);
 
-                return response('unconfirmed', 503);
+                return WebhookAnswer::refused(503, 'unconfirmed');
             }
 
             // What the link IS decides, not which event announced it: an expired notice for a link
@@ -779,19 +785,19 @@ class RazorpayGateway extends PaymentGatewayDriver
                 $this->releaseExpiredLink($sale, $link);
             }
 
-            return response()->noContent();
+            return WebhookAnswer::received();
         }
 
         if (! $anySecret) {
             // Webhooks are optional; with no secret there is nothing to authenticate one with.
             Log::info('Razorpay webhook received but no webhook secret is configured - ignored', ['sale_id' => $sale->id]);
 
-            return response()->noContent();
+            return WebhookAnswer::received();
         }
 
         Log::warning('Razorpay webhook signature did not verify', ['sale_id' => $sale->id]);
 
-        return response('invalid signature', 400);
+        return WebhookAnswer::refused(400, 'invalid signature');
     }
 
     // ----------------------------------------------------------------- helpers

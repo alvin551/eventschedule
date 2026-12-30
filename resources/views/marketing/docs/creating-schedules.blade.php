@@ -283,7 +283,7 @@
         <div class="doc-fields">
             <div class="doc-field">
                 <h4 class="font-semibold text-gray-900 dark:text-white mb-2">Language</h4>
-                <p class="text-sm text-gray-500 dark:text-gray-400">The language you write your schedule and events in, which also sets the interface language on your schedule page. Thirteen languages are supported: Arabic, Dutch, English, Estonian, French, German, Hebrew, Italian, Portuguese (Brazil), Portuguese (Portugal), Romanian, Russian, and Spanish. Portuguese (Portugal) is European Portuguese, a language of its own beside Portuguese (Brazil): pick it for an audience in Portugal, both for the language you write in and for the one you <a href="#details-translation" class="doc-link">translate into</a>, and the translation follows Portugal's spelling and vocabulary.</p>
+                <p class="text-sm text-gray-500 dark:text-gray-400">The language you write your schedule and events in, which also sets the interface language on your schedule page. Fourteen languages are supported: Arabic, Dutch, English, Estonian, French, German, Hebrew, Italian, Portuguese (Brazil), Portuguese (Portugal), Romanian, Russian, Spanish, and Turkish. Portuguese (Portugal) is European Portuguese, a language of its own beside Portuguese (Brazil): pick it for an audience in Portugal, both for the language you write in and for the one you <a href="#details-translation" class="doc-link">translate into</a>, and the translation follows Portugal's spelling and vocabulary.</p>
             </div>
             <div class="doc-field">
                 <h4 class="font-semibold text-gray-900 dark:text-white mb-2">Offer a second language to visitors</h4>
@@ -435,7 +435,7 @@
 
         <div class="doc-callout doc-callout-tip">
             <div class="doc-callout-title">Tip</div>
-            <p>Sourced events count as yours almost everywhere: they show on your calendar and public page, in your <a href="{{ route('marketing.docs.event_graphics') }}" class="doc-link">event graphics</a>, and in your iCal and RSS feeds. The exception is the automatic digest to your <a href="#settings-notifications" class="doc-link">email subscribers</a>, which only covers events this schedule created itself. To drop a single one, open it and choose Remove from schedule; it stays gone even though the source is still connected. Removing the source itself takes its events with it and leaves anything you added by hand untouched.</p>
+            <p>Sourced events count as yours almost everywhere: they show on your calendar and public page, in your <a href="{{ route('marketing.docs.event_graphics') }}" class="doc-link">event graphics</a>, and in your iCal and RSS feeds. The exception is the automatic digest to your <a href="#settings-notifications" class="doc-link">email subscribers</a>, which only covers events this schedule created itself. To drop a single one, open it on your <strong class="text-gray-900 dark:text-white">Schedule</strong> tab and choose <strong class="text-gray-900 dark:text-white">Remove from schedule</strong>. It stays off even though the source is still connected, and the event itself is not changed. Removing the source takes all of its events with it and leaves anything you added by hand untouched.</p>
         </div>
     </section>
 
@@ -904,7 +904,7 @@
             </div>
             <div class="doc-field">
                 <h4 class="font-semibold text-gray-900 dark:text-white mb-2">Show &ldquo;Notify Me&rdquo; Card</h4>
-                <p class="text-sm text-gray-500 dark:text-gray-400">Off unless you turn it on. When it is on, the public events this schedule creates offer a <strong class="text-gray-900 dark:text-white">Tell me when tickets go on sale</strong> card, plus links to it in the Add to Calendar menu and beside the buy button, so visitors can join that event's <a href="{{ route('marketing.docs.tickets') }}#interest-list" class="doc-link">interest list</a>. It follows the event wherever it is listed, including a performer's or curator's page, because the list and its emails belong to the schedule that created the event. Turning it off again stops new sign-ups, and anyone already on a list still gets the emails they asked for. Free on every plan.</p>
+                <p class="text-sm text-gray-500 dark:text-gray-400">Off unless you turn it on. When it is on, the public events this schedule creates offer a <strong class="text-gray-900 dark:text-white">Tell me when tickets go on sale</strong> card, plus links to it in the Add to Calendar menu and beside the buy button, so visitors can join that event's <a href="{{ route('marketing.docs.tickets') }}#interest-list" class="doc-link">interest list</a>. It follows the event wherever it is listed, including a performer's or curator's page, because the list and its emails belong to the schedule that created the event. An event sold on another site shows the card only while its <a href="{{ route('marketing.docs.tickets') }}#external" class="doc-link">ticket status</a> is Not on sale yet. Turning it off again stops new sign-ups, and anyone already on a list still gets the emails they asked for. Free on every plan.</p>
             </div>
         </div>
         <p class="text-gray-600 dark:text-gray-300 mt-4 mb-6">Under the two switches, a line says whether your subscribers are emailed about your new events, with a link to that setting, <a href="#notifications-to-followers" class="doc-link">Email subscribers about new events</a> in Settings &rarr; Notifications. The two are separate: turning the panel off takes the sign-up form off your pages, and the people already subscribed keep getting the digest until you turn that setting off too.</p>
@@ -1037,7 +1037,7 @@
         <!-- Custom Domain -->
         <h3 id="custom-domain" class="doc-subheading">Custom Domain Setup <x-doc-badge plan="enterprise" /></h3>
         <p class="text-gray-600 dark:text-gray-300 mb-4">
-            There are two ways to connect a custom domain to your schedule. Choose the mode that best fits your needs.
+            There are two ways to connect a custom domain to your schedule. Choose the mode that best fits your needs. For an overview, see <a href="{{ marketing_url('/features/custom-domain') }}" class="doc-link">custom domains for your event calendar</a>.
         </p>
 
         <h4 class="text-md font-semibold text-gray-900 dark:text-white mb-3">Direct Mode (CNAME)</h4>
@@ -1546,7 +1546,7 @@
 
         <!-- What the three calendar rows share -->
         <h3 id="calendar-sync" class="doc-subheading">Calendar sync</h3>
-        <p class="text-gray-600 dark:text-gray-300 mb-4">The next {{ $guideOutlook ? 'three' : 'two' }} rows each keep the schedule in step with a calendar you already use. {{ $guideOutlook ? 'All three are' : 'Both are' }} <a href="{{ route('marketing.pricing') }}" class="doc-link">free on every plan</a> and work the same way: choose a calendar, choose a direction, save. A connection belongs to the schedule's owner, whose account it runs on, so the owner is the one who sets it.</p>
+        <p class="text-gray-600 dark:text-gray-300 mb-4">The next {{ $guideOutlook ? 'three' : 'two' }} rows each keep the schedule in step with a calendar you already use. {{ $guideOutlook ? 'All three are' : 'Both are' }} <a href="{{ route('marketing.pricing') }}" class="doc-link">free on every plan</a> and work the same way: choose a calendar, choose a direction, save. A connection belongs to the schedule's owner, whose account it runs on, so the owner is the one who sets it. For an overview, see <a href="{{ marketing_url('/features/calendar-sync') }}" class="doc-link">two-way Google Calendar sync</a>.</p>
 
         <div class="doc-fields">
             <div class="doc-field">
@@ -1931,8 +1931,8 @@ example.eventschedule.com/summer-concert</code></pre>
                     </tr>
                     <tr>
                         <td><code class="doc-inline-code">{price}</code></td>
-                        <td>Lowest ticket price. Empty when the event is free. A price range typed under Tickets elsewhere gives both ends</td>
-                        <td>10 or 60 - 80</td>
+                        <td>Lowest ticket price. Empty when the event is free. A price range typed under Tickets elsewhere gives both ends, and a starting price reads "From 60"</td>
+                        <td>10, 60 - 80 or From 60</td>
                     </tr>
                     <tr>
                         <td><code class="doc-inline-code">{coupon_code}</code></td>

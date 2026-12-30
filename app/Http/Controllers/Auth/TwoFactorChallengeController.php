@@ -2,11 +2,14 @@
 
 namespace App\Http\Controllers\Auth;
 
+use App\Actions\Accounts\DismissFollowConsent;
 use App\Http\Controllers\Controller;
+use App\Http\Sessions\WaitingSocialLink;
 use App\Models\User;
 use App\Services\Accounts\AccountClaims;
 use App\Services\Accounts\SocialLoginUtils;
 use App\Services\Admin\AuditService;
+use App\Support\LastSignInMethod;
 use App\Utils\HoneypotUtils;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -145,16 +148,16 @@ class TwoFactorChallengeController extends Controller
 
         $request->session()->regenerate();
 
-        if ($request->session()->pull('pending_follow_consent_dismissed') && ! $user->follow_consent_dismissed) {
-            $user->update(['follow_consent_dismissed' => true]);
+        if ($request->session()->pull('pending_follow_consent_dismissed')) {
+            app(DismissFollowConsent::class)->handle($user);
         }
 
         AuditService::log(AuditService::AUTH_LOGIN, $user->id);
 
-        SocialLoginUtils::rememberMethod('password');
+        LastSignInMethod::remember('password');
 
         // A pending Facebook link survives the 2FA step: session()->regenerate() keeps its data.
-        $linked = SocialLoginUtils::consumePendingLink($user);
+        $linked = SocialLoginUtils::linkPending($user, WaitingSocialLink::pull());
         $redirect = redirect()->intended(route('home', absolute: false));
 
         return $linked ? $redirect->with('message', $linked) : $redirect;

@@ -384,7 +384,7 @@
                     hasError: @json(session('error') || $errors->any()),
                     {{-- Back from a payment that was cancelled: what was typed is put back, as it
                          is after a refused submit (event/partials/payment-cancelled says why). --}}
-                    paymentCancelled: @json((bool) \App\Services\Payments\PaymentGatewayDriver::cancelledFor($event)),
+                    paymentCancelled: @json((bool) \App\Http\Sessions\PaymentReturns::cancelledFor($event)),
                     {{-- Add-ons are Pro. They were only unreachable before because a free schedule could not
                          render this form at all; now it can, so a lapsed Pro schedule would otherwise keep
                          selling them. --}}
@@ -1581,7 +1581,7 @@
         <input type="hidden" name="event_date" value="{{ $date }}">
         <input type="hidden" name="subdomain" value="{{ $subdomain }}">
         {{-- The promoter link this visit came through (PromoterLinks): an embedded checkout may keep no session. --}}
-        @if ($promoterVia = \App\Services\Ticketing\PromoterLinks::codeForForm(request(), $event))
+        @if ($promoterVia = \App\Services\Ticketing\PromoterLinks::codeForForm(\App\Http\Sessions\PromoterTrails::read(request()), $event))
         <input type="hidden" name="via" value="{{ $promoterVia }}">
         @endif
         {{-- vmodel: the waitlist panel below sits inside this form and posts by fetch,
@@ -1591,7 +1591,7 @@
         <input type="hidden" name="embed" value="true">
         @endif
         {{-- The language the guest is reading this page in, so their ticket mails follow it
-             (Sale::languageFromRequest() takes only this schedule's two languages). --}}
+             (Sale::guestReads() takes only this schedule's two languages). --}}
         <input type="hidden" name="lang" value="{{ $role->displayLanguageCode() }}">
 
         @if (session('error'))

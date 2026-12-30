@@ -15,23 +15,16 @@
 
 return [
     'resources/views/admin/support.blade.php' => 337,
-    'resources/views/auth/register.blade.php' => 1730,
+    'resources/views/auth/register.blade.php' => 1628,
     'resources/views/boost/create-advanced.blade.php' => 346,
     'resources/views/boost/create.blade.php' => 235,
     'resources/views/components/ai-generate-modal.blade.php' => 562,
-    'resources/views/components/embed-modal.blade.php' => 261,
-    'resources/views/event/edit.blade.php' => 253, // the event form's data island (window.EventEditConfig), values not code: lane B2 shrinks it as stage B gives each section's values to its component. 249 -> 250 by hand: the agenda maker's Publish hands the form one more value (48f5e9017); 250 -> 253, the flyer maker's three (6121458ed)
+    'resources/views/event/edit.blade.php' => 231, // the event form's data island (window.EventEditConfig), values not code: lane B2 shrinks it as stage B gives each section's values to its component. 249 -> 250 by hand: the agenda maker's Publish hands the form one more value (48f5e9017); 250 -> 253, the flyer maker's three (6121458ed); 253 -> 248, the Lineup's values to its component (lane B3); 248 -> 247, the Checkout row's donation values to its component (lane B5); 247 -> 244, the Payment row's capability map and the installments' three words to its component (lane B6); 244 -> 243, the Seating row's plans and its warning's words to its component (lane B7); 243 -> 231, the ticket types' words, the events and sub-schedules a pass offers and their starting state to their component (lane B8)
     'resources/views/event/partials/booking-request-script.blade.php' => 690,
     'resources/views/event/partials/guest-submit-script.blade.php' => 1244,
     'resources/views/event/tickets.blade.php' => 1315,
     'resources/views/marketing/demos.blade.php' => 596,
-    'resources/views/marketing/docs/index.blade.php' => 562,
-    'resources/views/marketing/features.blade.php' => 486,
-    'resources/views/marketing/index.blade.php' => 263,
-    'resources/views/marketing/pricing.blade.php' => 373,
     'resources/views/marketing/saas.blade.php' => 301,
-    'resources/views/marketing/selfhost.blade.php' => 479,
-    'resources/views/marketing/use-cases.blade.php' => 777,
     'resources/views/partials/embed-frame.blade.php' => 244,
     'resources/views/partials/follow-consent-modal.blade.php' => 439,
     'resources/views/partials/form-kit-script.blade.php' => 290,
@@ -42,7 +35,4 @@ return [
     'resources/views/partials/request-form-kit.blade.php' => 608,
     'resources/views/partials/support-chat-widget.blade.php' => 205,
     'resources/views/partials/support-presence.blade.php' => 300,
-    'resources/views/profile/edit.blade.php' => 273,
-    'resources/views/role/edit.blade.php' => 266, // the schedule form's data island (window.RoleEditConfig), values not code: its stage B gives them to the components
-    'resources/views/role/partials/appointment-editor.blade.php' => 268,
 ];

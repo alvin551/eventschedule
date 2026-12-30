@@ -62,9 +62,10 @@ final class EventSelling
      * Returns a reason rather than a bool so checkout can keep telling 403 (not on this schedule)
      * apart from 404 (hidden).
      *
+     * @param  bool  $passwordGiven  whether this visitor has typed the event's password (App\Http\Sessions\EventPasswords)
      * @return null|'not_on_schedule'|'hidden'
      */
-    public function guestVisibilityFailure(Role $role, bool $isMemberOrAdmin): ?string
+    public function guestVisibilityFailure(Role $role, bool $isMemberOrAdmin, bool $passwordGiven): ?string
     {
         if (! $this->event->roles()->wherePivot('role_id', $role->id)->exists()) {
             return 'not_on_schedule';
@@ -78,7 +79,7 @@ final class EventSelling
             return 'hidden';
         }
 
-        if ($this->event->isPasswordProtected() && ! session()->has('event_password_'.$this->event->id)) {
+        if ($this->event->isPasswordProtected() && ! $passwordGiven) {
             return 'hidden';
         }
 
@@ -87,12 +88,13 @@ final class EventSelling
 
     /**
      * Whether anybody may come upon this event on $role's schedule, link or no link: what a guest
-     * may open, less an unlisted event. The "Notify me" list asks it, because its mail goes to
-     * people who asked while the event was public and the owner has since taken it out of sight.
+     * may open, less an unlisted event and one behind a password, whether or not this visit has
+     * typed it. The "Notify me" list asks it, because its mail goes to people who asked while the
+     * event was public and the owner has since taken it out of sight.
      */
     public function isListedOn(Role $role): bool
     {
-        return ! $this->event->is_private && $this->guestVisibilityFailure($role, false) === null;
+        return ! $this->event->is_private && $this->guestVisibilityFailure($role, false, passwordGiven: false) === null;
     }
 
     /**
@@ -119,7 +121,13 @@ final class EventSelling
     {
         $creator = $this->event->creatorRole;
 
-        return ! $this->event->is_draft
+        // An event sold on another site offers the card only while its organizer says tickets are
+        // not on sale yet (ElsewhereSaleState): on sale, the visitor's next step is the other site,
+        // and sold out, there is nothing to be told about. Every other event is as it always was.
+        $elsewhere = $this->elsewhereSaleState();
+
+        return ($elsewhere === null || $elsewhere === ElsewhereSaleState::NOT_STARTED)
+            && ! $this->event->is_draft
             && ! $this->event->is_private
             && ! $this->event->is_cancelled
             && ! $this->event->is_hidden_from_discovery
@@ -127,6 +135,42 @@ final class EventSelling
             && $creator
             && $creator->show_event_interest
             && ! is_demo_role($creator);
+    }
+
+    /**
+     * Whether the event is in "Tickets elsewhere" mode: a link to the other site, no tickets sold
+     * here and no sign-up. The only mode in which its ticket status (ElsewhereSaleState) means
+     * anything.
+     */
+    public function soldElsewhere(): bool
+    {
+        return (bool) $this->event->registrationHref() && ! $this->event->tickets_enabled && ! $this->event->rsvp_enabled;
+    }
+
+    /**
+     * The ticket status its organizer set for an event sold elsewhere: ElsewhereSaleState::ON_SALE,
+     * NOT_STARTED or SOLD_OUT. Null for an event in any other mode, which ignores the column. The
+     * one reader for the card (offersInterestCapture()), the page's labels, the list, JSON-LD and
+     * the "tickets are on sale" mail.
+     */
+    public function elsewhereSaleState(): ?string
+    {
+        if (! $this->soldElsewhere()) {
+            return null;
+        }
+
+        $state = $this->event->external_sale_state;
+
+        return in_array($state, ElsewhereSaleState::STORED, true) ? $state : ElsewhereSaleState::ON_SALE;
+    }
+
+    /**
+     * Sold on another site, said to be On sale, and the occurrence not begun: what makes the
+     * "tickets are on sale" mail due for an event that never canSellTickets() here.
+     */
+    public function onSaleElsewhere($date = null): bool
+    {
+        return $this->elsewhereSaleState() === ElsewhereSaleState::ON_SALE && $this->passesSellingWindow($date);
     }
 
     public function canSellTickets($date = null)
@@ -354,7 +398,7 @@ final class EventSelling
             return true;
         }
 
-        $role = $this->ticketingRole();
+        $role = $this->planRole();
 
         // Column reads, no query - canSellTickets() runs about seven times per guest render and
         // Ticket::isSellable() calls it once per row. The grandfather is a one-time stamp (see the
@@ -442,7 +486,22 @@ final class EventSelling
             return true;
         }
 
-        return (bool) $this->ticketingRole()?->isPro();
+        return (bool) $this->planRole()?->isPro();
+    }
+
+    /**
+     * ticketingRole(), for the two plan questions asked of it on hosted (canSellPaidTickets(),
+     * hasProTicketingPlan()), with its subscriptions loaded: Role::isPro() reads them first thing
+     * on hosted, so this is the query it would have made, asked as a load of its own. Asked
+     * lazily, it counted as an N+1 whenever the schedule came from the event's list of schedules
+     * (an event from before creator_role_id), once per event.
+     */
+    private function planRole(): ?Role
+    {
+        $role = $this->ticketingRole();
+        $role?->loadMissing('subscriptions');
+
+        return $role;
     }
 
     /** Whether the ticket WAITLIST may be offered. Pair with canSellTickets() at call sites. */

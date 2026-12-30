@@ -89,7 +89,7 @@
     .gk-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1rem; font-size: .9375rem; color: var(--gk-ink-3); }
     .gk-crumbs a { color: inherit; text-decoration: none; }
     .gk-crumbs a:hover { color: var(--gk-ink); text-decoration: underline; text-underline-offset: 3px; }
-    .gk-crumb-home { display: inline-flex; align-items: center; gap: .5rem; }
+    .gk-crumb-home { display: inline-flex; align-items: center; gap: .5rem; } .gk-crumbs a.gk-crumb-home:hover { text-decoration: none; } .gk-crumb-home:hover .gk-crumb-text { text-decoration: underline; text-underline-offset: 3px; }
     .gk-crumb-logo { flex: none; width: 1.75rem; height: 1.75rem; border-radius: 22%; object-fit: cover; }
 
     {{-- The facts in one row: when, where, what it costs. Each a small label over its value, the
@@ -130,6 +130,9 @@
         .gk-stage .gk-event-main { grid-column: 1; grid-row: 2; gap: 2.25rem; }
         .gk-stage .gk-event-side { grid-column: 2; grid-row: 2; gap: 1.25rem; }
         .gk-event > .gk-topline { grid-row: 1; margin-bottom: 1rem; }
+        {{-- a page design's own head (PageDesign, event-head) has a row across both columns --}}
+        .gk-event-head { grid-row: 2; }
+        .gk-stage .gk-event:has(> .gk-event-head) :is(.gk-event-main, .gk-event-side) { grid-row: 3; }
     }
     .gk-details { display: flex; flex-direction: column; gap: 1.75rem; }
     .gk-ev-head { display: flex; flex-direction: column; gap: .875rem; }
@@ -217,6 +220,7 @@
     .gk-topline { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 2.25rem; }
     .gk-topline .gk-crumbs { font-size: .9375rem; }
     .gk-event > .gk-topline { order: -1; grid-column: 1 / -1; margin-bottom: .25rem; }
+    .gk-event-head { order: 0; grid-column: 1 / -1; min-width: 0; }
     {{-- The bill (event page): each act a row of the section, its picture small, no card. --}}
     .gk-lineup { display: flex; flex-direction: column; gap: 1.5rem; }
     .gk-lineup > .gk-label { margin-bottom: -.5rem; }
@@ -737,8 +741,8 @@
     .gk-came-from { display: inline-flex; align-items: center; gap: .5rem; max-width: 100%; min-height: 2.75rem; margin-bottom: .75rem; padding: 0 1rem 0 .75rem; border: 1px solid var(--gk-line); border-radius: 999px; background: var(--gk-solid); color: var(--gk-ink); font-size: .9375rem; font-weight: 650; text-decoration: none; }
     .gk-came-from:hover { border-color: color-mix(in srgb, var(--gk-ink) 30%, transparent); }
     .gk-came-from:focus-visible { outline: 2px solid var(--es-accent-readable); outline-offset: 2px; }
-    .gk-came-from bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .gk-came-from img { flex: none; width: 1.25rem; height: 1.25rem; border-radius: .3125rem; object-fit: cover; }
+    .gk-came-from-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .gk-came-from img { flex: none; width: 1.75rem; height: 1.75rem; border-radius: .4375rem; object-fit: cover; }
     .gk-came-from-arrow { flex: none; width: 1.125rem; height: 1.125rem; }
     :where([dir="rtl"], .rtl) .gk-came-from-arrow { transform: scaleX(-1); }
     {{-- The date filter's calendar (role/partials/filter-when). Flatpickr lays its header out

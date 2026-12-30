@@ -4,9 +4,12 @@ namespace App\Http\Controllers;
 
 use App\Models\Event;
 use App\Models\Role;
+use App\Queries\Events\GuestCalendarEvents;
+use App\Services\CustomFields\CustomFieldDisplay;
 use App\Services\GuestPages\ListWording;
 use App\Services\Links\YouTubeLinks;
 use App\Services\Media\ImageUtils;
+use App\Services\Ticketing\EventSelling;
 use App\Utils\DateUtils;
 use App\Utils\UrlUtils;
 use App\View\Events\EventCategory;
@@ -64,48 +67,7 @@ class RoleCalendarController extends Controller
         $isMemberOrAdmin = $user && ($user->isMember($subdomain) || $user->isAdmin());
         $unlockedEventIds = ! $isMemberOrAdmin ? $this->getUnlockedEventIds() : [];
 
-        if ($role->isCurator()) {
-            $pastEvents = Event::with(['roles', 'parts', 'tickets', 'approvedVideos', 'approvedPhotos', 'approvedComments.user', 'polls' => fn ($q) => $q->withCount('votes')])->withCount(['approvedVideos', 'approvedComments', 'approvedPhotos', 'polls'])
-                ->fullyPast($beforeDate)
-                ->whereNull('days_of_week')
-                ->whereIn('id', function ($query) use ($role) {
-                    $query->select('event_id')
-                        ->from('event_role')
-                        ->where('role_id', $role->id)
-                        ->where('is_accepted', true);
-                })
-                ->when(! $isMemberOrAdmin, function ($q) use ($unlockedEventIds) {
-                    $q->where('is_draft', false);
-                    $q->where('is_cancelled', false);
-                    $q->where(function ($q) use ($unlockedEventIds) {
-                        $q->where('is_private', false);
-                        if ($unlockedEventIds) {
-                            $q->orWhereIn('id', $unlockedEventIds);
-                        }
-                    });
-                })
-                ->orderByDesc('starts_at')
-                ->limit(51)
-                ->get();
-        } else {
-            $pastEvents = Event::with(['roles', 'parts', 'tickets', 'approvedVideos', 'approvedPhotos', 'approvedComments.user', 'polls' => fn ($q) => $q->withCount('votes')])->withCount(['approvedVideos', 'approvedComments', 'approvedPhotos', 'polls'])
-                ->fullyPast($beforeDate)
-                ->whereNull('days_of_week')
-                ->whereHas('roles', fn ($q) => $q->where('role_id', $role->id)->where('is_accepted', true))
-                ->when(! $isMemberOrAdmin, function ($q) use ($unlockedEventIds) {
-                    $q->where('is_draft', false);
-                    $q->where('is_cancelled', false);
-                    $q->where(function ($q) use ($unlockedEventIds) {
-                        $q->where('is_private', false);
-                        if ($unlockedEventIds) {
-                            $q->orWhereIn('id', $unlockedEventIds);
-                        }
-                    });
-                })
-                ->orderByDesc('starts_at')
-                ->limit(51)
-                ->get();
-        }
+        $pastEvents = (new GuestCalendarEvents($role, $isMemberOrAdmin, $unlockedEventIds))->past($beforeDate, 51);
 
         $hasMore = $pastEvents->count() > 50;
         if ($hasMore) {
@@ -157,6 +119,12 @@ class RoleCalendarController extends Controller
             'venue_dir' => content_dir_for_language($venueName, $event->venue?->language_code ?: $dirLang),
             // As the month's payload carries it: a row leaves the place out on the venue's own schedule.
             'venue_subdomain' => $event->venue?->subdomain ?: null,
+            // What the City, Free only and custom field filters read, as the month payload carries
+            // them (CalendarDataTrait::calendarEventToVueArray()): a row without them is hidden
+            // whenever one of those filters is chosen.
+            ...GuestCalendarEvents::venueCityFields($event, $displayLang),
+            'is_free' => (new EventSelling($event))->isFree(),
+            'custom_field_values' => CustomFieldDisplay::publicCustomFieldValuesFor($event, $role),
             'starts_at' => $event->starts_at,
             'days_of_week' => $event->days_of_week,
             'local_starts_at' => $event->localStartsAt(),
@@ -213,6 +181,8 @@ class RoleCalendarController extends Controller
             $data['wording'] = null;
             $data['venue_name'] = null;
             $data['venue_dir'] = null;
+            $data['venue_city'] = $data['venue_city_key'] = $data['venue_country'] = null;
+            $data['custom_field_values'] = [];
             $data['talent'] = [];
             $data['videos'] = [];
             $data['recent_comments'] = [];
@@ -250,118 +220,34 @@ class RoleCalendarController extends Controller
         // renders every upcoming event in one flat list, and in an embed too narrow for the
         // month grid the calendar layout is a flat agenda spanning six months with no month
         // navigation at all, so stopping at the month boundary left later events permanently
-        // unreachable there. (On the page itself a phone has a small month it can page.) Cap the row count instead: bounded memory (this is what prevents the
-        // original OOM) and a safe superset of what either layout displays. The desktop month grid
-        // is unaffected - buildEventsMap() still places events per day within the viewed month, so
-        // the extra rows are loaded but never rendered.
+        // unreachable there. (On the page itself a phone has a small month it can page.) Cap the
+        // row count instead: bounded memory (this is what prevents the original OOM) and a safe
+        // superset of what either layout displays. The desktop month grid is unaffected -
+        // buildEventsMap() still places events per day within the viewed month, so the extra
+        // rows are loaded but never rendered.
+        $query = new GuestCalendarEvents($role, $isMemberOrAdmin, $unlockedEventIds);
 
-        if ($role->isCurator()) {
-            $events = Event::with(['roles', 'parts', 'tickets', 'approvedVideos', 'approvedPhotos', 'approvedComments.user', 'polls' => fn ($q) => $q->withCount('votes')])->withCount(['approvedVideos', 'approvedComments', 'approvedPhotos', 'polls'])
-                ->inMonth($startOfGridUtc, null)
-                ->whereIn('id', function ($query) use ($role) {
-                    $query->select('event_id')
-                        ->from('event_role')
-                        ->where('role_id', $role->id)
-                        ->where('is_accepted', true);
-                })
-                ->when(! $isMemberOrAdmin, function ($q) use ($unlockedEventIds) {
-                    $q->where('is_draft', false);
-                    $q->where('is_cancelled', false);
-                    $q->where(function ($q) use ($unlockedEventIds) {
-                        $q->where('is_private', false);
-                        if ($unlockedEventIds) {
-                            $q->orWhereIn('id', $unlockedEventIds);
-                        }
-                    });
-                })
-                ->orderBy('starts_at')
-                ->limit(self::LIST_EVENT_CAP + 1)
-                ->get();
-        } else {
-            $events = Event::with(['roles', 'parts', 'tickets', 'approvedVideos', 'approvedPhotos', 'approvedComments.user', 'polls' => fn ($q) => $q->withCount('votes')])->withCount(['approvedVideos', 'approvedComments', 'approvedPhotos', 'polls'])
-                ->inMonth($startOfGridUtc, null)
-                ->where(function ($query) use ($role) {
-                    $query->whereHas('roles', function ($query) use ($role) {
-                        $query->where('role_id', $role->id)
-                            ->where('is_accepted', true);
-                    });
-                })
-                ->when(! $isMemberOrAdmin, function ($q) use ($unlockedEventIds) {
-                    $q->where('is_draft', false);
-                    $q->where('is_cancelled', false);
-                    $q->where(function ($q) use ($unlockedEventIds) {
-                        $q->where('is_private', false);
-                        if ($unlockedEventIds) {
-                            $q->orWhereIn('id', $unlockedEventIds);
-                        }
-                    });
-                })
-                ->orderBy('starts_at')
-                ->limit(self::LIST_EVENT_CAP + 1)
-                ->get();
-        }
+        // The City filter of a list too long to load whole (the page asks with ?city= only once a
+        // payload has said `truncated`): the nearest events in that city, still capped.
+        $city = is_string($request->input('city')) ? GuestCalendarEvents::cityKey(mb_substr($request->input('city'), 0, 255)) : '';
+        $venueIds = $city !== '' ? $query->venueIdsInCity($startOfGridUtc, $city) : null;
 
-        [$events, $truncated] = $this->capListEvents($events, self::LIST_EVENT_CAP);
+        [$events, $truncated] = $this->capListEvents($query->upcoming($startOfGridUtc, self::LIST_EVENT_CAP + 1, $venueIds), self::LIST_EVENT_CAP);
 
-        $pastEvents = collect();
-        $hasMorePastEvents = false;
+        $pastEvents = $role->hide_past_events ? collect() : $query->past(Carbon::now('UTC'), 51);
+        $hasMorePastEvents = $pastEvents->count() > 50;
+        $pastEvents = $pastEvents->take(50);
 
-        if (! $role->hide_past_events) {
-            if ($role->isCurator()) {
-                $pastEvents = Event::with(['roles', 'parts', 'tickets', 'approvedVideos', 'approvedPhotos', 'approvedComments.user', 'polls' => fn ($q) => $q->withCount('votes')])->withCount(['approvedVideos', 'approvedComments', 'approvedPhotos', 'polls'])
-                    ->fullyPast(Carbon::now('UTC'))
-                    ->whereNull('days_of_week')
-                    ->whereIn('id', function ($query) use ($role) {
-                        $query->select('event_id')
-                            ->from('event_role')
-                            ->where('role_id', $role->id)
-                            ->where('is_accepted', true);
-                    })
-                    ->when(! $isMemberOrAdmin, function ($q) use ($unlockedEventIds) {
-                        $q->where('is_draft', false);
-                        $q->where('is_cancelled', false);
-                        $q->where(function ($q) use ($unlockedEventIds) {
-                            $q->where('is_private', false);
-                            if ($unlockedEventIds) {
-                                $q->orWhereIn('id', $unlockedEventIds);
-                            }
-                        });
-                    })
-                    ->orderByDesc('starts_at')
-                    ->limit(51)
-                    ->get();
-            } else {
-                $pastEvents = Event::with(['roles', 'parts', 'tickets', 'approvedVideos', 'approvedPhotos', 'approvedComments.user', 'polls' => fn ($q) => $q->withCount('votes')])->withCount(['approvedVideos', 'approvedComments', 'approvedPhotos', 'polls'])
-                    ->fullyPast(Carbon::now('UTC'))
-                    ->whereNull('days_of_week')
-                    ->whereHas('roles', fn ($q) => $q->where('role_id', $role->id)->where('is_accepted', true))
-                    ->when(! $isMemberOrAdmin, function ($q) use ($unlockedEventIds) {
-                        $q->where('is_draft', false);
-                        $q->where('is_cancelled', false);
-                        $q->where(function ($q) use ($unlockedEventIds) {
-                            $q->where('is_private', false);
-                            if ($unlockedEventIds) {
-                                $q->orWhereIn('id', $unlockedEventIds);
-                            }
-                        });
-                    })
-                    ->orderByDesc('starts_at')
-                    ->limit(51)
-                    ->get();
-            }
+        // Every city the upcoming events are in, wherever the payload cannot show them all: the
+        // list was cut, or it holds one city's events.
+        $extra = ($truncated || $city !== '') ? ['cities' => $query->cities($startOfGridUtc, $displayLang), 'city' => $city] : [];
 
-            $hasMorePastEvents = $pastEvents->count() > 50;
-            if ($hasMorePastEvents) {
-                $pastEvents = $pastEvents->take(50);
-            }
-        }
-
-        return $this->buildCalendarResponse($events, $pastEvents, $hasMorePastEvents, $role, $subdomain, (int) $month, (int) $year, $firstDayOfWeek, true, $displayLang, $truncated);
+        return $this->buildCalendarResponse($events, $pastEvents, $hasMorePastEvents, $role, $subdomain, (int) $month, (int) $year, $firstDayOfWeek, true, $displayLang, $truncated, $extra);
     }
 
     public function adminCalendarEvents(Request $request, $subdomain): JsonResponse
     {
-        if (! auth()->user()->isMember($subdomain)) {
+        if (! auth()->user()->isActiveMember($subdomain)) {
             return response()->json(['error' => 'Not authorized'], 403);
         }
 

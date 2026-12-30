@@ -8,6 +8,7 @@ use App\Models\Ticket;
 use App\Queries\Events\EventStock;
 use App\Services\Marketing\SeoUtils;
 use App\Services\Schedules\ScheduleUrls;
+use App\Services\Ticketing\ElsewhereSaleState;
 use App\Services\Ticketing\EventSelling;
 use App\View\Schedules\ScheduleSchema;
 use Carbon\Carbon;
@@ -376,7 +377,13 @@ final class EventSchema
                 'price' => $price,
                 'priceCurrency' => $currency,
                 'url' => self::isHttpUrl($registrationHref) ? $registrationHref : $url,
-                'availability' => self::SCHEMA_IN_STOCK,
+                // What its organizer says of the other site (ElsewhereSaleState): sold out is
+                // SoldOut, and Not on sale yet has no honest value, so it says none.
+                'availability' => match ((new EventSelling($this->event))->elsewhereSaleState()) {
+                    ElsewhereSaleState::SOLD_OUT => self::SCHEMA_SOLD_OUT,
+                    ElsewhereSaleState::NOT_STARTED => null,
+                    default => self::SCHEMA_IN_STOCK,
+                },
                 'validFrom' => $this->schemaPublishedAt(),
             ]);
 
@@ -385,6 +392,10 @@ final class EventSchema
             if ($elsewhere['range']) {
                 unset($offer['price']);
                 $offer = ['@type' => 'AggregateOffer', 'lowPrice' => $price, 'highPrice' => round($elsewhere['max'], 2)] + $offer;
+            } elseif ($elsewhere['open']) {
+                // A starting price ("From 60"): the lowest is known and the top is not, so no highPrice.
+                unset($offer['price']);
+                $offer = ['@type' => 'AggregateOffer', 'lowPrice' => $price] + $offer;
             }
 
             return [[$offer], $price <= 0];

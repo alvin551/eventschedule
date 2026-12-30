@@ -14,6 +14,7 @@ use App\Rules\SquareImage;
 use App\Rules\UsableTimezone;
 use App\Services\CustomFields\CustomFieldUtils;
 use App\Services\GuestPages\Aurora;
+use App\Services\GuestPages\PageDesign;
 use App\Services\Links\ShortLinks;
 use App\Services\Links\SocialPlatforms;
 use App\Services\Links\WebAddresses;
@@ -25,6 +26,8 @@ use App\Services\Translation\TranslationGlossary;
 use App\Utils\MoneyUtils;
 use App\Utils\TimezoneUtils;
 use App\Utils\UrlUtils;
+use App\View\Schedules\CustomLabelsEditor;
+use App\View\Schedules\ScheduleLook;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -118,6 +121,7 @@ class RoleUpdateRequest extends FormRequest
             customDomainMainAddress: $form->boolean('custom_domain_main_address_submitted') ? $form->input('custom_domain_main_address') : null,
             pageMode: $form->input('page_mode'),
             listImageSize: $form->input('list_image_size'),
+            pageDesign: $form->input('page_design'),
             showVenuesMap: $form->has('show_venues_map') ? $form->boolean('show_venues_map') : null,
             venuesMapOpen: $form->has('venues_map_open') ? $form->boolean('venues_map_open') : null,
             customFields: $form->has('event_custom_fields_submitted') ? (array) $form->input('event_custom_fields', []) : null,
@@ -207,6 +211,7 @@ class RoleUpdateRequest extends FormRequest
             ...$this->translationRules(),
             ...$this->optionRules(),
             ...$this->categoryRules($role),
+            ...$this->subScheduleRules(),
             ...$this->listRules(),
             ...$this->engagementRules(),
             ...$this->glossaryRules(),
@@ -480,6 +485,7 @@ class RoleUpdateRequest extends FormRequest
             'show_sponsors' => ['sometimes', 'boolean'],
             'page_mode' => ['nullable', Rule::in(GuestPageSetting::MODES)],
             'list_image_size' => ['nullable', Rule::in(GuestPageSetting::LIST_IMAGE_SIZES)],
+            'page_design' => ['nullable', PageDesign::rule()],
             'show_venues_map' => ['sometimes', 'boolean'],
             'show_next_event' => ['sometimes', 'boolean'],
             'add_performers' => ['sometimes', 'boolean'],
@@ -505,6 +511,18 @@ class RoleUpdateRequest extends FormRequest
             'event_categories.*.name' => ['required_with:event_categories', 'string', 'max:80', 'regex:/^[^<>\n\r]+$/'],
             'event_categories.*.name_en' => ['nullable', 'string', 'max:80', 'regex:/^[^<>\n\r]+$/'],
             'event_categories.*.color' => ['nullable', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
+        ];
+    }
+
+    /** Customize > Sub-schedules: a name or a colour longer than its column was a 500 on the whole form. */
+    private function subScheduleRules(): array
+    {
+        return [
+            'groups' => ['nullable', 'array'],
+            'groups.*.name' => ['nullable', 'string', 'max:255'],
+            'groups.*.name_en' => ['nullable', 'string', 'max:255'],
+            'groups.*.slug' => ['nullable', 'string', 'max:255'],
+            'groups.*.color' => ['nullable', 'string', 'max:7'],
         ];
     }
 
@@ -628,6 +646,10 @@ class RoleUpdateRequest extends FormRequest
     public function attributes(): array
     {
         return [
+            'groups.*.name' => __('messages.name'),
+            'groups.*.name_en' => __('messages.name'),
+            'groups.*.slug' => __('messages.slug'),
+            'groups.*.color' => __('messages.color'),
             'ticket_presets.*.name' => __('messages.name'),
             'ticket_presets.*.kind' => __('messages.ticket_preset_how'),
             'ticket_presets.*.currency_code' => __('messages.currency'),
@@ -638,6 +660,28 @@ class RoleUpdateRequest extends FormRequest
             'ticket_presets.*.tickets.*.quantity' => __('messages.quantity'),
             'ticket_presets.*.tickets.*.type' => __('messages.type'),
         ];
+    }
+
+    /**
+     * Customize > Custom labels: a word left with no text is refused in words that name the word, said
+     * under its row (role/edit), not as the rule's own sentence about "custom_labels.venue.value".
+     */
+    public function messages(): array
+    {
+        $messages = [];
+        $labels = $this->input('custom_labels');
+        if (! is_array($labels)) {
+            return $messages;
+        }
+
+        $customizable = ScheduleLook::getCustomizableLabels();
+        foreach (array_keys($labels) as $key) {
+            if (is_string($key) && array_key_exists($key, $customizable)) {
+                $messages['custom_labels.'.$key.'.value.required_with'] = __('messages.custom_label_value_required', ['label' => CustomLabelsEditor::labelName($key)]);
+            }
+        }
+
+        return $messages;
     }
 
     public function withValidator($validator): void

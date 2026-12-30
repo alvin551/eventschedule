@@ -65,15 +65,25 @@ class MarketingCopyWatch
         'structured_data' => '~"@id"\s*:\s*"[^"]*/#software"~',
         // The marketing bundle's built files (resources/css/marketing.css, resources/js/marketing.js).
         'assets' => '~/build/assets/marketing(?:-app)?-[A-Za-z0-9_-]{6,}\.(?:css|js)~',
-        // The marketing pages' own type classes.
-        'layout' => '~class="[^"]*\bhp-h[12]\b~',
+        // The marketing pages' own type classes, and the homepage's sign.
+        'layout' => '~class="(?:[^"]*\bhp-h[12]|hm-sign)\b~',
     ];
 
     /** Sentences from the homepage and the pricing page. Two of them make one marker. */
     public const PHRASES = [
+        'AI reads the date, place and price, then puts the event on your page.',
+        'Guests pick an open time in their own timezone, free or paid. Never double-booked.',
+        'Pick what you need and your plan is marked.',
+        'No card. No expiry. Nothing to cancel.',
+    ];
+
+    /** Sentences of the pages before 2026-12-25: a site copied from them still carries them. */
+    public const OLD_PHRASES = [
         'See Event Schedule in action',
         'Who uses Event Schedule',
         'More event management features',
+        'Every seat is a ticket.',
+        'Leave the lights on.',
         'Compare plans, row by row',
         'Or run it yourself.',
     ];
@@ -275,13 +285,24 @@ class MarketingCopyWatch
             }
         }
 
-        $text = html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
-        $phrases = count(array_filter(self::PHRASES, fn ($phrase) => str_contains($text, $phrase)));
+        $text = self::text($html);
+        $phrases = count(array_filter([...self::PHRASES, ...self::OLD_PHRASES], fn ($phrase) => str_contains($text, $phrase)));
         if ($phrases >= 2) {
             $found[] = 'phrases';
         }
 
         return $found;
+    }
+
+    /**
+     * The words of a page. Its scripts and styles go first: strip_tags() takes the "<=" of a script
+     * for a tag and drops everything after it.
+     */
+    public static function text(string $html): string
+    {
+        $html = preg_replace('~<(script|style)\b.*?</\1\s*>~is', ' ', $html) ?? $html;
+
+        return html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
     }
 
     private static function title(string $html): ?string

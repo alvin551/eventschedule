@@ -19,11 +19,13 @@ use App\Models\Role;
 use App\Models\User;
 use App\Queries\Events\GuestEventLookup;
 use App\Rules\ValidTurnstile;
+use App\Services\Accounts\Blocklist;
 use App\Services\Events\EventUrls;
 use App\Services\Events\FanContentLanding;
 use App\Services\Events\FanContentRules;
 use App\Services\Links\YouTubeLinks;
 use App\Services\Schedules\ScheduleAccess;
+use App\Services\Schedules\VideoUtils;
 use App\Services\Storage\StoredFiles;
 use App\Utils\HoneypotUtils;
 use App\Utils\SlugUtils;
@@ -62,9 +64,10 @@ class EventFanContentController extends Controller
             return redirect()->back()->with('error', __('messages.not_authorized'));
         }
 
-        // Clear YouTube videos for unclaimed roles in this event
+        // Clear YouTube videos for an act on this event that nobody runs (VideoUtils::isPlaceholder():
+        // an act whose owner's address is unverified is still theirs).
         foreach ($event->roles as $role) {
-            if (! $role->isClaimed() && $role->youtube_links && $role->id == $role_id) {
+            if ($role->id == $role_id && $role->youtube_links && VideoUtils::isPlaceholder($role)) {
                 $role->youtube_links = null;
                 $role->save();
             }
@@ -114,6 +117,12 @@ class EventFanContentController extends Controller
             || $email === '' || mb_strlen($email) > 255
             || ! filter_var($email, FILTER_VALIDATE_EMAIL)) {
             return redirect()->back()->with('error', __('messages.fan_content_guest_details_required'));
+        }
+
+        // The operator's list (/admin/blocked): the address typed, its domain, or the network
+        // posted from. The sentence says which of the two, as at sign-up (NotBlocklisted).
+        if ($entry = Blocklist::postRefusal($email, $request)) {
+            return redirect()->back()->withInput()->with('error', __($entry->type === Blocklist::IP ? 'messages.fan_content_refused_address' : 'messages.signup_refused_email'));
         }
 
         $turnstile = new ValidTurnstile;
@@ -214,6 +223,13 @@ class EventFanContentController extends Controller
             content: value($content),
             guest: $guest,
         ));
+
+        // A comment dropped as spam is answered as one that waits for approval.
+        if ($post instanceof AddFanContentRefused && $post->code === AddFanContentRefused::DROPPED) {
+            $landing = FanContentLanding::dropped($event, $subdomain, $request->input('event_date'));
+
+            return redirect()->to($landing->url)->with($landing->flash);
+        }
 
         // The same video (by its YouTube id) is already on the event, its part and on a series its date.
         if ($post instanceof AddFanContentRefused) {

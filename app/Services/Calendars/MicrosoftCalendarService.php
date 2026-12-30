@@ -107,22 +107,23 @@ class MicrosoftCalendarService
     }
 
     /**
-     * Get the authorization URL for Microsoft OAuth
+     * Get the authorization URL for Microsoft OAuth. $state comes back with the answer, and the door
+     * checks it (App\Http\Sessions\CalendarOAuthState).
      */
-    public function getAuthUrl(): string
+    public function getAuthUrl(string $state): string
     {
-        return $this->buildAuthUrl('select_account');
+        return $this->buildAuthUrl('select_account', $state);
     }
 
     /**
      * Get the authorization URL forcing a fresh consent (to re-obtain a refresh token)
      */
-    public function getAuthUrlWithForce(): string
+    public function getAuthUrlWithForce(string $state): string
     {
-        return $this->buildAuthUrl('consent');
+        return $this->buildAuthUrl('consent', $state);
     }
 
-    protected function buildAuthUrl(string $prompt): string
+    protected function buildAuthUrl(string $prompt, string $state): string
     {
         $params = [
             'client_id' => config('services.microsoft.client_id'),
@@ -130,22 +131,11 @@ class MicrosoftCalendarService
             'redirect_uri' => config('services.microsoft.redirect'),
             'response_mode' => 'query',
             'scope' => self::SCOPES,
-            'state' => $this->generateAndStoreState(),
+            'state' => $state,
             'prompt' => $prompt,
         ];
 
         return $this->authorizeEndpoint().'?'.http_build_query($params);
-    }
-
-    /**
-     * Generate a CSRF state token for the OAuth flow and store it in the session.
-     */
-    private function generateAndStoreState(): string
-    {
-        $state = bin2hex(random_bytes(32));
-        session(['microsoft_oauth_state' => $state]);
-
-        return $state;
     }
 
     /**
@@ -453,12 +443,13 @@ class MicrosoftCalendarService
 
             $created = $response->json();
 
-            // Write the Teams join URL back to event_url when the event has no link yet.
+            // Write the Teams join URL back to event_url when the event has no link yet, and is
+            // this schedule's to change.
             // Reload a FULL model and saveQuietly() so partial-select *_html columns are
             // preserved and no outbound sync loop is triggered.
             if ($teams && ! empty($created['onlineMeeting']['joinUrl'])) {
                 $fresh = Event::find($event->id);
-                if ($fresh && empty($fresh->event_url)) {
+                if ($fresh && empty($fresh->event_url) && (new EventCalendarSync($fresh))->takesChangesFrom($role)) {
                     $fresh->forceFill(['event_url' => $created['onlineMeeting']['joinUrl']])->saveQuietly();
                 }
             } elseif ($teams) {
@@ -1133,6 +1124,12 @@ class MicrosoftCalendarService
         // what it last wrote: after one echo every field would read as edited, and the event
         // would stop following its source for good. EventProvenance::isFromFeed().
         if ((new EventProvenance($event))->isFromFeed()) {
+            return false;
+        }
+
+        // Somebody else's event, which this schedule only lists or turned down: its calendar's copy
+        // says nothing about the event itself (EventCalendarSync::takesChangesFrom()).
+        if (! (new EventCalendarSync($event))->takesChangesFrom($role)) {
             return false;
         }
 

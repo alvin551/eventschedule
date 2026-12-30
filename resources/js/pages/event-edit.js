@@ -20,14 +20,27 @@ import EventPolls from './event-edit/EventPolls.vue';
 import EventSponsors from './event-edit/EventSponsors.vue';
 import EventAgenda from './event-edit/EventAgenda.vue';
 import EventFaq from './event-edit/EventFaq.vue';
+import EventLineup from './event-edit/EventLineup.vue';
+import EventPromoCodes from './event-edit/EventPromoCodes.vue';
+import EventAddons from './event-edit/EventAddons.vue';
+import EventCheckout from './event-edit/EventCheckout.vue';
+import EventSalesRules from './event-edit/EventSalesRules.vue';
+import EventPayment from './event-edit/EventPayment.vue';
+import EventTicketsElsewhere from './event-edit/EventTicketsElsewhere.vue';
+import EventSeating from './event-edit/EventSeating.vue';
+import EventTicketTypes from './event-edit/EventTicketTypes.vue';
+import { newTicketKey } from './event-edit/ticket-key.js';
 import { TIME_STEP_MINUTES, formatMinutesToTime, formatPartTime, initPartTimePicker, parseTimeToMinutes, typedText } from './event-edit/times.js';
+import { forgetDatePicker, initRowDatePicker, rowDateField } from './event-edit/dates.js';
+import * as phoneInputs from './event-edit/phone.js';
 import { faqEditorMixin } from './event-faq-editor.js';
 
 const EventEditConfig = window.EventEditConfig;
 
 // The shared helpers: the date pickers' setup, the event's own time pickers, the address check
 // and the flyer and link helpers the main script calls. They ran in the page's head, ahead of the
-// form. How a time is read and written, and the list it opens, is ./event-edit/times.js.
+// form. How a time is read and written, and the list it opens, is ./event-edit/times.js; a row's
+// date picker (a ticket type's sales dates, a promo code's expiry) is ./event-edit/dates.js.
 
     document.addEventListener('DOMContentLoaded', function() {
         var fpLocale = window.flatpickrLocales ? window.flatpickrLocales[window.appLocale] : null;
@@ -492,6 +505,10 @@ const EventEditConfig = window.EventEditConfig;
         esHide(document.getElementById('accept_button'));
         var ci = window.getCountryInput('venue_country_code');
         var country = ci ? ci.getSelectedCountryData() : null;
+        // The server answers 400 to an address it cannot place and to one that is empty but for its country.
+        var typed = ['venue_address1', 'venue_city', 'venue_state', 'venue_postal_code'].some(function(id) {
+            return String(esVal(document.getElementById(id)) || '').trim() !== '';
+        });
         esPost(EventEditConfig.validateAddressUrl, {
             _token: EventEditConfig.csrfToken,
             address1: esVal(document.getElementById('venue_address1')),
@@ -516,7 +533,8 @@ const EventEditConfig = window.EventEditConfig;
         }, function(xhr, status, error) {
             var answer = document.getElementById('address_response');
             if (answer) {
-                answer.textContent = EventEditConfig.t.an_error_occurred + ': ' + error;
+                var unplaced = typed ? EventEditConfig.t.address_not_found : EventEditConfig.t.please_enter_address;
+                answer.textContent = xhr && xhr.status === 400 ? unplaced : EventEditConfig.t.an_error_occurred + ': ' + error;
             }
         });
     }
@@ -534,7 +552,17 @@ const EventEditConfig = window.EventEditConfig;
             var url = 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(address);
             window.open(url, '_blank');
         } else {
-            alert(EventEditConfig.t.please_enter_address);
+            // Said where Validate answers, and not in a dialog; an older answer goes, and its Accept with it.
+            var answer = document.getElementById('address_response');
+            if (answer) {
+                answer.textContent = EventEditConfig.t.please_enter_address;
+            }
+            esShow(answer);
+            esHide(document.getElementById('accept_button'));
+            var street = document.getElementById('venue_address1');
+            if (street) {
+                street.focus();
+            }
         }
     }
 
@@ -551,6 +579,11 @@ const EventEditConfig = window.EventEditConfig;
                 window.vueApp.venueCity = validatedAddress['city'];
                 window.vueApp.venueState = validatedAddress['state'];
                 window.vueApp.venuePostalCode = validatedAddress['postal_code'];
+            }
+            // The picker tells Vue (bindVenueCountryChange), and leaves an empty or unknown one alone.
+            var ci = window.getCountryInput('venue_country_code');
+            if (ci) {
+                ci.setCountry(validatedAddress['country']);
             }
 
             // Hide the address response and accept button after accepting
@@ -812,11 +845,12 @@ if (EventEditConfig.saveAsTemplate) {
           // Last, so it wins: the Tickets tab's fields as they were typed before a refused save
           // ($ticketFieldsTyped). An empty object on an ordinary load.
           ...EventEditConfig.ticketFieldsTyped, // typed
+          // The seating plan select is bound to this, and a select bound to null is drawn blank
+          // and sends nothing: an event with no plan opens on "No seating plan", and a plan taken
+          // off before a refused save comes back taken off and is sent so (blank, the next save
+          // kept the plan).
+          seating_plan_id: ('seating_plan_id' in EventEditConfig.ticketFieldsTyped ? EventEditConfig.ticketFieldsTyped.seating_plan_id : EventEditConfig.eventForPage.seating_plan_id) ?? '',
         },
-        // What each gateway can do, keyed by payment_method, so the Payment tab gates on capability
-        // instead of naming gateways. Bound through data() and read with Vue's own interpolation
-        // rather than echoed into a v-show attribute, which would not survive the mount.
-        gatewayCapabilities: EventEditConfig.gatewayCapabilities,
         initiallyHidden: EventEditConfig.initiallyHidden,
         // Lets the visibility description line follow the hovered/focused pill and fall
         // back to the selected one, so a locked Enterprise option still explains itself.
@@ -855,7 +889,6 @@ if (EventEditConfig.saveAsTemplate) {
         externalChosen: EventEditConfig.externalChosen,
         externalStash: null,
         sponsorFormOpen: EventEditConfig.sponsorFormOpen,
-        memberMoreOpen: false,
         sponsorsSetup: EventEditConfig.sponsorsSetup,
         engagementSettings: EventEditConfig.engagementSettings,
         engagementInherited: EventEditConfig.engagementInherited,
@@ -891,14 +924,6 @@ if (EventEditConfig.saveAsTemplate) {
         // What is SAVED for tickets, for the save bar to compare the choice on screen against.
         savedTicketMode: EventEditConfig.savedTicketMode,
         savedTicketTypes: EventEditConfig.savedTicketTypes,
-        // Ticket descriptions opened by hand, by the row's uid. Never posted.
-        ticketDescOpen: {},
-        // Which ticket types are open, by uid (the 2026-11 redesign folds the others to a line).
-        // After a refused save every type starts open, so a message is never inside a folded one.
-        ticketOpen: {},
-        ticketsStartOpen: EventEditConfig.ticketsStartOpen,
-        freeLabel: EventEditConfig.t.free,
-        capacityTemplate: EventEditConfig.t.tickets_capacity_line,
         paymentLabels: EventEditConfig.paymentLabels,
         paymentWarning: EventEditConfig.paymentWarning,
         // Nothing connected at all: the Payment row says "Stripe not connected" in its own grey.
@@ -920,16 +945,7 @@ if (EventEditConfig.saveAsTemplate) {
         // error is, not on the saved one.
         ticketMode: EventEditConfig.ticketMode,
         venues: EventEditConfig.venues,
-        members: EventEditConfig.members,
-        // This schedule's booking details about the participants already on the event, by their
-        // encoded id: the Lineup row links to them (EventController, ParticipantDirectory).
-        participantBookingLinks: EventEditConfig.participantBookingLinks,
-        memberPickerSearchFrom: 15,
-        memberComboQuery: '',
-        memberComboOpen: false,
-        memberComboActive: -1,
         venueType: EventEditConfig.venueType,
-        memberType: EventEditConfig.memberType,
         venueName: EventEditConfig.venueName,
         venueEmail: EventEditConfig.venueEmail,
         venueAddress1: EventEditConfig.venueAddress1,
@@ -947,17 +963,8 @@ if (EventEditConfig.saveAsTemplate) {
         selectedMembers: EventEditConfig.selectedMembers,
         // "Keep them" on the copied-lineup notice (copiedLineupNotice). Saves nothing.
         copiedLineupKept: false,
-        memberSearchResults: [],
-        selectedMember: "",
-        editMemberId: "",
-        editMemberOriginalPhone: "",
-        editMemberSnapshot: null,
-        editMemberOriginalEmail: "",
-        memberEmail: "",
-        memberName: "",
-        memberPhone: "",
-        memberYoutubeUrl: "",
-        showMemberTypeRadio: EventEditConfig.showMemberTypeRadio,
+        // The Lineup's words, what its picker offers and whether anything may be added (EventLineup.vue).
+        lineupSetup: EventEditConfig.lineupSetup,
         showVenueAddressFields: false,
         isInPerson: false,
         isOnline: false,
@@ -967,11 +974,9 @@ if (EventEditConfig.saveAsTemplate) {
         refusedEventName: EventEditConfig.refusedEventName,
         startsAt: EventEditConfig.startsAt,
         currentDuration: EventEditConfig.currentDuration,
-        // [{id, name, bands[]}] for the schedule's plans, computed in the Tickets tab markup
-        // above - Blade has already executed that block by the time this line runs.
-        // (Do NOT write the Blade directive name in a comment here: Blade compiles it wherever
-        // it appears, including inside JS comments, and the view then dies on a parse error.)
-        seatingPlanOptions: EventEditConfig.seatingPlanOptions,
+        // [{id, name, bands[], bandCounts, seats, thumb}] for the venue's plans (TicketSeatingEditor):
+        // the Seating row offers them, and the ticket types price their bands.
+        seatingPlanOptions: EventEditConfig.ticketSeatingSetup.plans,
         // The server's half of the paid-ticket paywall: this schedule cannot sell a priced row.
         // The other half, whether one exists, is ticketsNeedPro below. ?? because the tickets
         // section that sets it is not rendered for everyone who can open this form.
@@ -983,6 +988,9 @@ if (EventEditConfig.saveAsTemplate) {
         tickets: EventEditConfig.tickets.map((ticket, i) => ({
           uid: i,
           ...ticket,
+          // What a promo code names a type by until it is saved (newTicketKey()); one a refused save
+          // gave back is kept, because the codes it came back with name it.
+          key: ticket.key || newTicketKey(i),
           volume_discount: ticket.volume_discount && typeof ticket.volume_discount === 'object' ? ticket.volume_discount : null,
           max_per_order: ticket.max_per_order ?? null,
           seating_band: ticket.seating_band ?? '',
@@ -1014,11 +1022,8 @@ if (EventEditConfig.saveAsTemplate) {
           // that is NaN, which a number input refuses with a console warning.
           price: (ticket.price === null || ticket.price === undefined || ticket.price === '') ? null : parseFloat(ticket.price)
         })),
-        ticketUidCounter: EventEditConfig.ticketUidCounter,
         eventCustomFields: EventEditConfig.eventCustomFields,
         showExpireUnpaid: EventEditConfig.showExpireUnpaid,
-        // A ticket type whose "+ Add Sales Dates" was pressed, by uid: open while it has no date yet.
-        ticketSalesDatesOpen: {},
         isInvoiceNinjaPaymentLink: EventEditConfig.isInvoiceNinjaPaymentLink,
         // Which row of the Tickets tab is open; "tickets" means none.
         activeTicketTab: EventEditConfig.activeTicketTab,
@@ -1088,7 +1093,6 @@ if (EventEditConfig.saveAsTemplate) {
         galleryFinishingLabel: EventEditConfig.t.gallery_finishing,
         // Set while a Save waits for uploads to finish (validateForm()).
         galleryWaiting: false,
-        soldLabel: EventEditConfig.t.sold_reserved,
         isRecurring: EventEditConfig.isRecurring,
         // Attendee change-notification UX (issue #94): confirm dialog on save when a key detail changed.
         registrantCount: EventEditConfig.registrantCount,
@@ -1109,18 +1113,11 @@ if (EventEditConfig.saveAsTemplate) {
         origEventUrl: '',
         origIsOnline: false,
         origIsInPerson: false,
-        passGroups: EventEditConfig.passGroups,
-        passEvents: EventEditConfig.passEvents,
-        passEventSearch: {},
         isMultiDay: EventEditConfig.isMultiDay,
         recurringIncludeDates: EventEditConfig.recurringIncludeDates,
         recurringExcludeDates: EventEditConfig.recurringExcludeDates,
         sendEmailToVenue: false,
-        sendEmailToMembers: {},
-        sendEmailToNewMember: false,
         sendSmsToVenue: false,
-        sendSmsToMembers: {},
-        sendSmsToNewMember: false,
         venuePhone: EventEditConfig.venuePhone,
         smsConfigured: EventEditConfig.smsConfigured,
         isHosted: EventEditConfig.isHosted,
@@ -1141,7 +1138,20 @@ if (EventEditConfig.saveAsTemplate) {
         handoffGuideOpen: EventEditConfig.handoffGuide,
         handoffGuideDone: [],
         agendaSetup: EventEditConfig.agendaSetup,
-        promoLinkBaseUrl: EventEditConfig.promoLinkBaseUrl,
+        // The promo codes' and the add-ons' words, and where a code's share link starts
+        // (EventPromoCodes.vue, EventAddons.vue).
+        ticketExtrasSetup: EventEditConfig.ticketExtrasSetup,
+        // The Checkout (Registration form) and Sales rules rows' words and values
+        // (EventCheckout.vue, EventSalesRules.vue).
+        ticketRulesSetup: EventEditConfig.ticketRulesSetup,
+        // The Payment row's and "Tickets elsewhere"'s words and values, and the currencies both offer
+        // (EventPayment.vue, EventTicketsElsewhere.vue).
+        ticketPaymentSetup: EventEditConfig.ticketPaymentSetup,
+        // The Seating row's words and the box office's links (EventSeating.vue).
+        ticketSeatingSetup: EventEditConfig.ticketSeatingSetup,
+        // What the ticket types start from: their words, the deadlines and the events a pass offers,
+        // and whether every type starts open (EventTicketTypes.vue, App\View\Events\TicketTypesEditor).
+        ticketTypesSetup: EventEditConfig.ticketTypesSetup,
         polls: EventEditConfig.polls,
         pollsSetup: EventEditConfig.pollsSetup,
         eventExists: EventEditConfig.eventExists,
@@ -1160,16 +1170,6 @@ if (EventEditConfig.saveAsTemplate) {
         this.thenSubscribe = true;
         this.$nextTick(() => document.getElementById('edit-form').requestSubmit());
       },
-      /** "Stalls (72 seats)" - the band select was names alone, so bands were priced blind. */
-      bandOptionLabel(band) {
-        const plan = this.selectedSeatingPlan;
-        const count = plan && plan.bandCounts ? plan.bandCounts[band] : 0;
-
-        return count
-          ? band + ' (' + count + ' ' + EventEditConfig.t.seating_seats.toLowerCase() + ')'
-          : band;
-      },
-
       showBoostError() {
         alert(this.boostDynamicReason);
       },
@@ -1439,6 +1439,8 @@ if (EventEditConfig.saveAsTemplate) {
           e.registration_url = '';
           e.ticket_price = null;
           e.ticket_price_max = null;
+          e.ticket_price_from = false;
+          e.external_sale_state = '';
           e.coupon_code = '';
           e.coupon_discount = null;
         }
@@ -1486,11 +1488,12 @@ if (EventEditConfig.saveAsTemplate) {
         }
         if (input.tickets_enabled) {
           document.querySelectorAll('.datepicker-ticket-sales-start, .datepicker-ticket-sales-end').forEach(function (field) {
-            if (field._flatpickr) { field._flatpickr.destroy(); }
+            forgetDatePicker(field);
           });
-          this.tickets = [];
+          // Emptied in place: the ticket types' component adds each of the preset's types to this list.
+          this.tickets.splice(0);
           (input.tickets || []).forEach(function (row) {
-            self.addTicket();
+            self.$refs.ticketTypes.addTicket();
             var ticket = self.tickets[self.tickets.length - 1];
             ticket.type = row.type || '';
             ticket.price = row.price === null || row.price === undefined || row.price === '' ? null : parseFloat(row.price);
@@ -1500,6 +1503,11 @@ if (EventEditConfig.saveAsTemplate) {
             try { ticket.custom_fields = JSON.parse(row.custom_fields || '{}') || {}; } catch (err) { ticket.custom_fields = {}; }
             try { ticket.volume_discount = row.volume_discount ? JSON.parse(row.volume_discount) : null; } catch (err) { ticket.volume_discount = null; }
           });
+          // The codes' rows are drawn by their place, so a picker left on a row would show the
+          // expiry of the code that row held before: each code is given a picker of its own.
+          document.querySelectorAll('.datepicker-promo-date').forEach(function (field) {
+            forgetDatePicker(field);
+          });
           this.promoCodes = (input.promo_codes || []).map(function (code) {
             return {
               id: null, code: code.code || '', type: code.type || 'percentage',
@@ -1507,6 +1515,7 @@ if (EventEditConfig.saveAsTemplate) {
               expires_at_date: '', expires_at_time: '', is_active: !! code.is_active, ticket_ids: [],
             };
           });
+          this.$nextTick(() => { if (this.$refs.promoCodesEditor) { this.$refs.promoCodesEditor.initAllPromoDatePickers(); } });
           this.addons = (input.addons || []).map(function (addon, i) {
             return {
               id: null, _key: 'preset_' + Date.now() + '_' + i, type: addon.type || '', quantity: addon.quantity ?? null,
@@ -1542,7 +1551,7 @@ if (EventEditConfig.saveAsTemplate) {
         var e = this.event;
         if (was === 'external') {
           // Kept aside, so pressing the tile again brings them back.
-          this.externalStash = { registration_url: e.registration_url, ticket_price: e.ticket_price, ticket_price_max: e.ticket_price_max, coupon_code: e.coupon_code, coupon_discount: e.coupon_discount };
+          this.externalStash = { registration_url: e.registration_url, ticket_price: e.ticket_price, ticket_price_max: e.ticket_price_max, ticket_price_from: e.ticket_price_from, external_sale_state: e.external_sale_state, coupon_code: e.coupon_code, coupon_discount: e.coupon_discount };
           // The other choices send these along from hidden fields the browser does not check, so
           // one left half-typed here ("not a link") goes back to what the event was saved with:
           // nobody could see it there to fix it. The tile brings what was typed back.
@@ -1567,6 +1576,8 @@ if (EventEditConfig.saveAsTemplate) {
             e.registration_url = '';
             e.ticket_price = null;
             e.ticket_price_max = null;
+            e.ticket_price_from = false;
+            e.external_sale_state = '';
             e.coupon_code = '';
             e.coupon_discount = null;
           }
@@ -1610,70 +1621,6 @@ if (EventEditConfig.saveAsTemplate) {
         if (this.activePageTab && button && button.scrollIntoView) {
           this.$nextTick(() => { button.scrollIntoView({ block: 'nearest' }); });
         }
-      },
-      ticketIsOpen(ticket, index) {
-        // `in`, not hasOwnProperty: Vue tracks a key being added only through `in` (its has trap),
-        // so with hasOwnProperty the first open of a folded type changed the state and redrew
-        // nothing, and the card stayed shut.
-        if (ticket.uid in this.ticketOpen) {
-          return this.ticketOpen[ticket.uid];
-        }
-        return this.ticketsStartOpen || index === 0 || ! ticket.type;
-      },
-      toggleTicketCard(ticket, index) {
-        this.ticketOpen[ticket.uid] = ! this.ticketIsOpen(ticket, index);
-      },
-      openTicketCard(ticket) {
-        this.ticketOpen[ticket.uid] = true;
-      },
-      ticketMoney(amount) {
-        try {
-          return new Intl.NumberFormat(document.documentElement.lang || undefined, { style: 'currency', currency: this.event.ticket_currency_code || 'USD', maximumFractionDigits: amount % 1 ? 2 : 0 }).format(amount);
-        } catch (e) {
-          return String(amount);
-        }
-      },
-      ticketHeadMeta(ticket) {
-        var price = parseFloat(ticket.price);
-        var parts = [price > 0 ? this.ticketMoney(price) : this.freeLabel];
-        var qty = parseInt(ticket.quantity, 10);
-        if (qty > 0) { parts.push(String(qty)); }
-        return parts.join(' · ');
-      },
-      openTicketDescription(ticket) {
-        this.ticketDescOpen[ticket.uid] = true;
-      },
-      // A type's sales dates show when it has one, or once "+ Add Sales Dates" was pressed.
-      ticketShowsSalesDates(ticket) {
-        return !! (ticket.sales_start_at_date || ticket.sales_end_at_date || this.ticketSalesDatesOpen[ticket.uid]);
-      },
-      // Focus goes to the box, not the start date: the date picker opens on focus, which would pop
-      // a calendar up for somebody who only wants an end date.
-      openTicketSalesDates(ticket) {
-        this.ticketSalesDatesOpen[ticket.uid] = true;
-        this.$nextTick(() => {
-          var box = document.querySelector('[data-sales-dates-box="' + ticket.uid + '"]');
-          if (box) { box.focus({ preventScroll: true }); }
-        });
-      },
-      // Empties this type's two dates, in the pickers too: cleared in the data alone, the old date
-      // stayed on screen while an empty one was posted. Focus goes back to the link.
-      removeTicketSalesDates(ticket, index) {
-        ['.datepicker-ticket-sales-start', '.datepicker-ticket-sales-end'].forEach(function (selector) {
-          document.querySelectorAll(selector).forEach(function (input) {
-            if (input.getAttribute('data-ticket-index') == index && input._flatpickr) { input._flatpickr.clear(); }
-          });
-        });
-        ticket.sales_start_at_date = '';
-        ticket.sales_start_at_time = '';
-        ticket.sales_end_at_date = '';
-        ticket.sales_end_at_time = '';
-        this.ticketSalesDatesOpen[ticket.uid] = false;
-        this.markTabDirty('section-tickets');
-        this.$nextTick(() => {
-          var link = document.querySelector('[data-sales-dates-link="' + ticket.uid + '"]');
-          if (link) { link.focus(); }
-        });
       },
       // MoneyUtils::format() in the browser: the currency's decimals, a ',' between thousands, a
       // whole amount without '.00', and the symbol in front or the code after.
@@ -1744,15 +1691,28 @@ if (EventEditConfig.saveAsTemplate) {
       },
       openVenueMore() {
         this.showVenueMore = true;
-        this.$nextTick(() => {
-          if (document.getElementById('venue_country_code_tel')) {
-            if (typeof window.destroyCountryInput === 'function') {
-              window.destroyCountryInput('venue_country_code');
-            }
-            window.initCountryInput('venue_country_code', this.venueCountryCode);
-            this.bindVenueCountryChange();
-          }
-        });
+        this.$nextTick(() => this.startVenueCountry());
+      },
+      // The country picker, on the element that is there now. It starts from the venue's country, or from
+      // the schedule's. The picker cannot show "no country": with neither it says United States, and once that is
+      // on the page it is what a new venue is given (a saved one is not changed by looking at it). While it is
+      // folded away nobody has said a country, and none is posted: the save looks for a venue of that name in the
+      // country it is told.
+      startVenueCountry() {
+        const hidden = document.getElementById('venue_country_code');
+        if (! hidden || ! document.getElementById('venue_country_code_tel')) return;
+        if (typeof window.destroyCountryInput === 'function') {
+          window.destroyCountryInput('venue_country_code');
+        }
+        const country = this.venueCountryCode || EventEditConfig.defaultCountry;
+        const picker = window.initCountryInput('venue_country_code', country);
+        this.bindVenueCountryChange();
+        if (! picker) return;
+        if (country) {
+          if (hidden.value.toLowerCase() !== country.toLowerCase()) picker.setCountry(country);
+        } else if (! this.selectedVenue && this.showVenueMore) {
+          picker.setCountry(picker.getSelectedCountryData().iso2);
+        }
       },
       clearSelectedVenue() {
         this.selectedVenue = "";
@@ -1764,14 +1724,7 @@ if (EventEditConfig.saveAsTemplate) {
         this.showVenueContact = true;
         this.showVenueMore = true;
 
-        this.$nextTick(() => {
-            if (typeof window.destroyCountryInput === 'function') {
-                window.destroyCountryInput('venue_country_code');
-            }
-            var ci = window.initCountryInput('venue_country_code', this.venueCountryCode);
-            if (ci) ci.setCountry(this.venueCountryCode);
-            this.bindVenueCountryChange();
-        });
+        this.$nextTick(() => this.startVenueCountry());
       },
       updateSelectedVenue() {
         this.showVenueAddressFields = false;
@@ -1861,370 +1814,11 @@ if (EventEditConfig.saveAsTemplate) {
         return (this.venueType === 'use_existing' && this.selectedVenue && ! this.selectedVenue.user_id) 
             || this.venueType === 'create_new';
       },
-      searchMembers() {
-        if (! this.memberEmail) {
-          return;
-        }
-
-        const emailInput = document.getElementById('member_email');
-
-        if (!emailInput.checkValidity()) {
-          emailInput.reportValidity();
-          return;
-        }
-
-        this.searchMember(this.memberEmail);
-      },
-      searchByPhone() {
-        if (!this.memberPhone || this.memberPhone.length < 8) {
-          return;
-        }
-
-        this.searchMember(this.memberPhone);
-      },
-      searchMember(search) {
-        fetch(`${EventEditConfig.searchRolesUrl}?type=member&search=${encodeURIComponent(search)}`, {
-          headers: {
-            'X-Requested-With': 'XMLHttpRequest',
-            'Accept': 'application/json',
-          }
-        })
-        .then(response => {
-          if (!response.ok) throw new Error('Request failed');
-          return response.json();
-        })
-        .then(data => {
-          this.memberSearchResults = data;
-        })
-        .catch(error => {
-          console.error('Error searching members:', error);
-        });
-      },
-      selectMember(member) {
-        if (! this.selectedMembers.some(m => m.id === member.id)) {
-          this.selectedMembers.push(member);
-          if (!member.user_id) {
-            if (member.email) {
-              this.sendEmailToMembers[member.email] = false;
-            } else if (member.phone) {
-              this.sendSmsToMembers[member.phone] = false;
-            }
-          }
-        }
-        this.memberSearchResults = [];
-        this.memberEmail = "";
-        this.memberName = "";
-        this.memberPhone = "";
-        this.memberYoutubeUrl = "";
-        this.sendEmailToNewMember = false;
-        this.sendSmsToNewMember = false;
-        this.clearNewMemberPhone();
-        this.memberMoreOpen = false;
-        this.showMemberTypeRadio = false;
-      },
-      removeMember(member) {
-        if (this.roleIsTalent && member.id === this.roleEncodedId) {
-          return;
-        }
-        if (this.editMemberId === member.id) {
-          this.destroyPhoneInput('edit_member_phone_' + member.id);
-          this.editMemberId = "";
-        }
-        this.selectedMembers = this.selectedMembers.filter(m => m.id !== member.id);
-        // Remove from sendEmailToMembers/sendSmsToMembers
-        if (member.email && this.sendEmailToMembers[member.email] !== undefined) {
-          delete this.sendEmailToMembers[member.email];
-        }
-        if (member.phone && this.sendSmsToMembers[member.phone] !== undefined) {
-          delete this.sendSmsToMembers[member.phone];
-        }
-        if (this.selectedMembers.length === 0) {
-          this.showMemberTypeRadio = true;
-        }
-      },
-      migrateEditedMemberPreferences() {
-        var editedMember = this.selectedMembers.find(m => m.id === this.editMemberId);
-        if (!editedMember) return;
-        if (this.editMemberOriginalPhone && editedMember.phone !== this.editMemberOriginalPhone) {
-          if (this.sendSmsToMembers[this.editMemberOriginalPhone] !== undefined) {
-            if (editedMember.phone) {
-              this.sendSmsToMembers[editedMember.phone] = this.sendSmsToMembers[this.editMemberOriginalPhone];
-            }
-            delete this.sendSmsToMembers[this.editMemberOriginalPhone];
-          }
-        }
-        if (this.editMemberOriginalEmail && editedMember.email !== this.editMemberOriginalEmail) {
-          if (this.sendEmailToMembers[this.editMemberOriginalEmail] !== undefined) {
-            if (editedMember.email) {
-              this.sendEmailToMembers[editedMember.email] = this.sendEmailToMembers[this.editMemberOriginalEmail];
-            }
-            delete this.sendEmailToMembers[this.editMemberOriginalEmail];
-          }
-        }
-      },
-      editMember(member) {
-        if (member) {
-          if (this.editMemberId && this.editMemberId !== member.id) {
-            this.closeMemberEdit();
-          }
-          // The add form closes for the edit, unless something is typed into it: that stays, and
-          // Save still adds it.
-          if (! this.pendingMember) {
-            this.showMemberTypeRadio = false;
-          }
-          this.editMemberId = member.id;
-          this.editMemberSnapshot = { name: member.name, email: member.email, phone: member.phone, youtube_url: member.youtube_url };
-          this.editMemberOriginalPhone = member.phone || "";
-          this.editMemberOriginalEmail = member.email || "";
-          this.$nextTick(() => {
-            const memberNameInput = document.getElementById(`edit_member_name_${member.id}`);
-            if (memberNameInput) {
-              memberNameInput.focus();
-            }
-            var editPhoneId = 'edit_member_phone_' + member.id;
-            var memberData = this.selectedMembers.find(m => m.id === member.id);
-            this.initPhoneInput(editPhoneId, (number) => { memberData.phone = number; }, memberData.phone);
-          });
-        } else {
-           const memberNameInput = document.getElementById(`edit_member_name_${this.editMemberId}`);
-           if (memberNameInput && !memberNameInput.checkValidity()) {
-            memberNameInput.reportValidity();
-            return;
-          }
-
-          const emailInput = document.getElementById(`edit_member_email_${this.editMemberId}`);
-          if (emailInput && emailInput.value && !emailInput.checkValidity()) {
-            emailInput.reportValidity();
-            return;
-          }
-
-          const youtubeInput = document.getElementById(`edit_member_youtube_url_${this.editMemberId}`);
-          if (youtubeInput && youtubeInput.value && !youtubeInput.checkValidity()) {
-            youtubeInput.reportValidity();
-            return;
-          }
-
-          this.closeMemberEdit();
-        }
-      },
-      // Close the row being edited, keeping what was typed. A name left empty goes back to what it
-      // was: the field is only required while its row is open, so an empty one could be posted by
-      // pressing another row's Edit.
-      closeMemberEdit() {
-        var member = this.selectedMembers.find(m => m.id === this.editMemberId);
-        if (member && ! (member.name || '').trim() && this.editMemberSnapshot) {
-          member.name = this.editMemberSnapshot.name;
-        }
-        this.migrateEditedMemberPreferences();
-        this.destroyPhoneInput('edit_member_phone_' + this.editMemberId);
-        this.editMemberId = "";
-        this.editMemberSnapshot = null;
-      },
-      // Leave the row being edited as it was before Edit was pressed.
-      cancelEditMember() {
-        var member = this.selectedMembers.find(m => m.id === this.editMemberId);
-        if (member && this.editMemberSnapshot) {
-          Object.assign(member, this.editMemberSnapshot);
-        }
-        this.destroyPhoneInput('edit_member_phone_' + this.editMemberId);
-        this.editMemberId = "";
-        this.editMemberSnapshot = null;
-      },
-      isBookingKey(id) {
-        return typeof id === 'string' && id.indexOf(EventEditConfig.pickerKeyPrefix) === 0;
-      },
-      memberComboMove(step) {
-        const count = this.memberComboShown.length;
-        if (! count) {
-          return;
-        }
-        this.memberComboOpen = true;
-        this.memberComboActive = (this.memberComboActive + step + count) % count;
-      },
-      // Typing highlights the first match, so Enter takes what is shown highlighted; an empty
-      // box highlights nothing.
-      memberComboInput() {
-        this.memberComboOpen = true;
-        this.memberComboActive = (this.memberComboQuery || '').trim() && this.memberComboShown.length ? 0 : -1;
-      },
-      // Enter adds only the highlighted schedule: in an empty box, or after Escape, it adds nothing.
-      memberComboEnter() {
-        if (this.memberComboOpen && this.memberComboActive >= 0) {
-          this.memberComboPick();
-        }
-      },
-      memberComboEscape() {
-        if (this.memberComboOpen) {
-          this.memberComboOpen = false;
-        } else {
-          this.memberComboQuery = '';
-        }
-        this.memberComboActive = -1;
-      },
-      // Taken on the explicit choice (a click or Enter), never on the box's input.
-      memberComboPick(member) {
-        const chosen = member || this.memberComboShown[this.memberComboActive];
-        if (! chosen) {
-          return;
-        }
-        this.selectedMember = chosen;
-        this.addExistingMember();
-        this.memberComboQuery = '';
-        this.memberComboActive = -1;
-        this.memberComboOpen = false;
-      },
-      addExistingMember() {
-        if (this.selectedMember && !this.selectedMembers.some(m => m.id === this.selectedMember.id)) {
-          this.selectedMembers.push(this.selectedMember);
-          // Initialize sendEmailToMembers/sendSmsToMembers for selected member
-          if (!this.selectedMember.user_id) {
-            if (this.selectedMember.email) {
-              this.sendEmailToMembers[this.selectedMember.email] = false;
-            } else if (this.selectedMember.phone) {
-              this.sendSmsToMembers[this.selectedMember.phone] = false;
-            }
-          }
-          this.$nextTick(() => {
-            this.selectedMember = "";
-          });
-          this.showMemberTypeRadio = false;
-        }
-      },
-      addMember() {
-        // Check if name is empty (since we can't use HTML required attribute)
-        if (!this.memberName.trim()) {
-          const nameInput = document.getElementById('member_name');
-          nameInput.focus();
-          return false;
-        }
-
-        const nameInput = document.getElementById('member_name');
-        if (!nameInput.checkValidity()) {
-          nameInput.reportValidity();
-          return false;
-        }
-
-        const emailInput = document.getElementById('member_email');    
-        if (!emailInput.checkValidity()) {
-          emailInput.reportValidity();
-          return false;
-        }
-
-        const youtubeInput = document.getElementById('member_youtube_url');
-        if (youtubeInput && youtubeInput.value && !youtubeInput.checkValidity()) {
-          youtubeInput.reportValidity();
-          return false;
-        }
-
-        const newMember = {
-          id: 'new_' + Date.now(),
-          name: this.memberName,
-          email: this.memberEmail,
-          phone: this.memberPhone,
-          youtube_url: this.memberYoutubeUrl,
-        };
-
-        this.selectedMembers.push(newMember);
-        // Initialize sendEmailToMembers/sendSmsToMembers for new member using the checkbox value
-        if (newMember.email) {
-          this.sendEmailToMembers[newMember.email] = this.sendEmailToNewMember;
-        } else if (newMember.phone) {
-          this.sendSmsToMembers[newMember.phone] = this.sendSmsToNewMember;
-        }
-        this.memberSearchResults = [];
-        this.memberName = "";
-        this.memberEmail = "";
-        this.memberPhone = "";
-        this.memberYoutubeUrl = "";
-        this.sendEmailToNewMember = false;
-        this.sendSmsToNewMember = false;
-        this.clearNewMemberPhone();
-        this.memberMoreOpen = false;
-        this.showMemberTypeRadio = false;
-        this.markTabDirty('section-participants');
-
-        return true;
-      },
-      // The add form's phone field is wired once and kept (it sits under v-show): emptied, never
-      // destroyed. Destroying and rewiring it per state is how it came to be unwired in three.
-      clearNewMemberPhone() {
-        var instance = this.phoneInputInstances['member_phone_input'];
-        if (instance) {
-          instance.iti.setNumber('');
-        }
-        this.memberPhone = "";
-      },
-
-      setFocusBasedOnMemberType() {
-        this.$nextTick(() => {
-          if (this.memberType === 'create_new') {
-            const nameInput = document.getElementById('member_name');
-            if (nameInput) {
-              nameInput.focus();
-            }
-          }
-        });
-      },
-      cancelAddMember() {
-        this.memberName = "";
-        this.memberEmail = "";
-        this.memberYoutubeUrl = "";
-        this.memberSearchResults = [];
-        this.sendEmailToNewMember = false;
-        this.sendSmsToNewMember = false;
-        this.clearNewMemberPhone();
-        this.memberMoreOpen = false;
-        this.showMemberTypeRadio = false;
-      },
-      showAddMemberForm() {
-        if (this.editMemberId) {
-          this.closeMemberEdit();
-        }
-        this.showMemberTypeRadio = true;
-        if (this.filteredMembers.length === 0) {
-          this.memberType = 'create_new';
-        }
-        this.setFocusBasedOnMemberType();
-      },
       initPhoneInput(inputId, callback, initialValue) {
-        var input = document.getElementById(inputId);
-        if (!input || this.phoneInputInstances[inputId]) return;
-        var iti = window.intlTelInput(input, {
-          utilsScript: EventEditConfig.utilsScript,
-          initialCountry: EventEditConfig.initialCountry,
-          separateDialCode: true,
-          strictMode: true,
-          nationalMode: false,
-          autoPlaceholder: 'off',
-        });
-        var wrapper = input.closest('.iti');
-        if (wrapper) {
-          wrapper.style.setProperty('display', 'block', 'important');
-          wrapper.style.setProperty('width', '100%', 'important');
-        }
-        if (initialValue) {
-          iti.setNumber(initialValue);
-        }
-        var updateFn = function() {
-          callback(iti.getNumber() || '');
-        };
-        input.addEventListener('change', updateFn);
-        input.addEventListener('input', updateFn);
-        input.addEventListener('countrychange', updateFn);
-        this.phoneInputInstances[inputId] = { iti: iti, updateFn: updateFn };
+        phoneInputs.initPhoneInput(this.phoneInputInstances, inputId, callback, initialValue);
       },
       destroyPhoneInput(inputId) {
-        var instance = this.phoneInputInstances[inputId];
-        if (instance) {
-          var input = document.getElementById(inputId);
-          if (input && instance.updateFn) {
-            input.removeEventListener('change', instance.updateFn);
-            input.removeEventListener('input', instance.updateFn);
-            input.removeEventListener('countrychange', instance.updateFn);
-          }
-          instance.iti.destroy();
-          delete this.phoneInputInstances[inputId];
-        }
+        phoneInputs.destroyPhoneInput(this.phoneInputInstances, inputId);
       },
       clearEventUrl() {
         this.event.event_url = "";
@@ -2410,9 +2004,10 @@ if (EventEditConfig.saveAsTemplate) {
         // word. One with a name is added now, and the save goes again once its fields are
         // on the page: that covers the button, Ctrl+S and every scripted submit alike. One with
         // no name is shown, with the caret where the name goes.
-        if (this.pendingMember) {
+        var lineup = this.$refs.lineupEditor;
+        if (lineup && lineup.pendingMember) {
           event.preventDefault();
-          if (this.memberName.trim() && this.addMember()) {
+          if (lineup.memberName.trim() && lineup.addMember()) {
             this.sendOnceAdded();
           } else {
             this.goToTab('section-participants');
@@ -2702,504 +2297,6 @@ if (EventEditConfig.saveAsTemplate) {
         }
         return out.join(', ');
       },
-      toggleTicketPass(index) {
-        const t = this.tickets[index];
-        // Passes are Pro. The switch is already disabled below Pro, so this only catches a
-        // programmatic call - but turning one ON here would be reset by EventRepo::saveEvent()
-        // anyway, and a control that moves and then silently snaps back is worse than one that
-        // does not move. Turning an existing pass OFF stays allowed on any plan.
-        if (! this.isPro && ! t.is_pass) {
-          return;
-        }
-        t.is_pass = !t.is_pass;
-        if (t.is_pass) {
-          // Default to a season pass on recurring events, otherwise a cross-event subscription.
-          if (!t.pass_usage_type || (t.pass_usage_type === 'per_occurrence' && !this.isRecurring)) {
-            t.pass_usage_type = this.isRecurring ? 'per_occurrence' : 'total';
-          }
-          this.normalizePassScope(t);
-        }
-      },
-      normalizePassScope(ticket) {
-        if (ticket.pass_usage_type === 'per_occurrence') {
-          ticket.pass_scope = 'this_event';
-        } else if (!ticket.pass_scope || ticket.pass_scope === 'this_event') {
-          ticket.pass_scope = 'all_events';
-        }
-      },
-      passTypeHelp(type) {
-        const map = {
-          total: EventEditConfig.t.pass_type_visit_pass_help,
-          unlimited: EventEditConfig.t.pass_type_membership_help,
-          per_event: EventEditConfig.t.pass_type_festival_help,
-          per_occurrence: EventEditConfig.t.pass_type_season_help,
-        };
-        return map[type] || '';
-      },
-      passCancelHoursLabel(hours) {
-        return EventEditConfig.t.pass_cancel_hours_before.replace(':hours', String(hours));
-      },
-      getFilteredPassEvents(index) {
-        const q = (this.passEventSearch[index] || '').toLowerCase().trim();
-        if (!q) return this.passEvents;
-        return this.passEvents.filter(e => (e.name || '').toLowerCase().includes(q));
-      },
-      addTicket() {
-        var newIndex = this.tickets.length;
-        this.tickets.push({
-            uid: this.ticketUidCounter++,
-            id: null,
-            type: '',
-            quantity: null,
-            max_per_order: null,
-            price: null,
-            description: '',
-            custom_fields: {},
-            volume_discount: null,
-            is_pass: false,
-            pass_usage_type: 'per_occurrence',
-            pass_max_uses: null,
-            pass_valid_days: null,
-            pass_scope: 'this_event',
-            pass_allow_booking: false,
-            pass_seats_per_occurrence: null,
-            pass_cancel_cutoff_hours: '',
-            pass_late_cancel_policy: 'forfeit',
-            pass_admits_per_event: 1,
-            pass_scope_group_id: '',
-            pass_event_ids: [],
-            sales_start_at_date: '',
-            sales_start_at_time: '',
-            sales_end_at_date: '',
-            sales_end_at_time: '',
-        });
-        // A type added here stays open while it is filled in: it used to be open only while it had
-        // no name, so typing its name folded it shut under the cursor.
-        this.ticketOpen[this.tickets[newIndex].uid] = true;
-        // Every type has its date pickers, shown or not: its sales dates open in place.
-        this.$nextTick(() => {
-          this.$nextTick(() => {
-            this.initTicketSalesStartDatePicker(newIndex);
-            this.initTicketSalesEndDatePicker(newIndex);
-          });
-        });
-      },
-      removeTicket(index) {
-        // Destroy flatpickr instances before removing
-        document.querySelectorAll('.datepicker-ticket-sales-start').forEach(input => {
-          if (input._flatpickr) input._flatpickr.destroy();
-        });
-        document.querySelectorAll('.datepicker-ticket-sales-end').forEach(input => {
-          if (input._flatpickr) input._flatpickr.destroy();
-        });
-        this.tickets.splice(index, 1);
-        if (this.tickets.length > 0) {
-          this.$nextTick(() => {
-            this.initAllTicketSalesStartDatePickers();
-            this.initAllTicketSalesEndDatePickers();
-          });
-        }
-      },
-      addPromoCode() {
-        this.promoCodes.push({
-            id: null,
-            code: '',
-            type: 'percentage',
-            value: null,
-            max_uses: null,
-            times_used: 0,
-            expires_at_date: '',
-            expires_at_time: '',
-            is_active: true,
-            ticket_ids: [],
-        });
-        this.$nextTick(() => {
-          this.$nextTick(() => {
-            this.initPromoDatePicker(this.promoCodes.length - 1);
-          });
-        });
-      },
-      removePromoCode(index) {
-        // Destroy flatpickr instances before removing
-        document.querySelectorAll('.datepicker-promo-date').forEach(input => {
-          if (input._flatpickr) input._flatpickr.destroy();
-        });
-        this.promoCodes.splice(index, 1);
-        if (this.promoCodes.length > 0) {
-          this.$nextTick(() => { this.initAllPromoDatePickers(); });
-        }
-      },
-      addAddon() {
-        this.addons.push({
-          id: null,
-          _key: 'new_' + Date.now() + '_' + this.addons.length,
-          type: '',
-          quantity: null,
-          max_per_order: null,
-          price: null,
-          description: '',
-          image_url: null,
-          url: '',
-          remove_image: false,
-        });
-      },
-      removeAddon(index) {
-        this.addons.splice(index, 1);
-      },
-      addAddonMaxPerOrder(addonIndex) {
-        this.addons[addonIndex].max_per_order = 1;
-      },
-      removeAddonMaxPerOrder(addonIndex) {
-        this.addons[addonIndex].max_per_order = null;
-      },
-      removeAddonImage(aIndex) {
-        if (!confirm(EventEditConfig.t.are_you_sure)) return;
-        this.addons[aIndex].remove_image = true;
-        this.addons[aIndex].image_url = null;
-        var ref = this.$refs['addon_image_' + aIndex];
-        var fileInput = Array.isArray(ref) ? ref[0] : ref;
-        if (fileInput) fileInput.value = '';
-      },
-      onAddonFileChange(aIndex, event) {
-        var file = event.target.files[0];
-        if (file) {
-          this.addons[aIndex].remove_image = false;
-
-          var reader = new FileReader();
-          var self = this;
-          reader.onload = (e) => {
-            var img = new Image();
-            img.onload = () => {
-              var maxDim = 1200;
-              var w = img.width;
-              var h = img.height;
-              if (w > maxDim || h > maxDim) {
-                if (w > h) {
-                  h = Math.round(h * maxDim / w);
-                  w = maxDim;
-                } else {
-                  w = Math.round(w * maxDim / h);
-                  h = maxDim;
-                }
-              }
-              var canvas = document.createElement('canvas');
-              canvas.width = w;
-              canvas.height = h;
-              canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-              self.addons[aIndex].image_url = canvas.toDataURL('image/jpeg', 0.85);
-            };
-            img.src = e.target.result;
-          };
-          reader.readAsDataURL(file);
-        }
-      },
-      copyPromoLink(promoCode) {
-        if (!promoCode.code) return;
-        if (!this.promoLinkBaseUrl) {
-            alert(EventEditConfig.t.save_event_first);
-            return;
-        }
-        const url = this.promoLinkBaseUrl + '?promo=' + encodeURIComponent(promoCode.code.trim().toUpperCase());
-        navigator.clipboard.writeText(url);
-        promoCode._copied = true;
-        setTimeout(() => { promoCode._copied = false; }, 2000);
-      },
-      initPromoDatePicker(pcIndex) {
-        this.$nextTick(() => {
-          var inputs = document.querySelectorAll('.datepicker-promo-date');
-          var input = null;
-          inputs.forEach(function(el) {
-            if (el.getAttribute('data-pc-index') == pcIndex) input = el;
-          });
-          if (!input || input._flatpickr) return;
-          var defaultDate = this.promoCodes[pcIndex].expires_at_date || null;
-          if (defaultDate) input.removeAttribute('value');
-          var fpLocale = window.flatpickrLocales ? window.flatpickrLocales[window.appLocale] : null;
-          var localeConfig = fpLocale ? { locale: fpLocale } : {};
-          var self = this;
-          var f = flatpickr(input, Object.assign({
-            allowInput: true,
-            enableTime: false,
-            altInput: true,
-            altFormat: "M j, Y",
-            dateFormat: "Y-m-d",
-            defaultDate: defaultDate,
-            onChange: function(selectedDates, dateStr) {
-              self.promoCodes[pcIndex].expires_at_date = dateStr;
-            },
-          }, localeConfig));
-          if (f._input) f._input.onkeydown = () => false;
-        });
-      },
-      initAllPromoDatePickers() {
-        for (var i = 0; i < this.promoCodes.length; i++) {
-          this.initPromoDatePicker(i);
-        }
-      },
-      initPromoTimePickerOnFocus(event, pcIndex) {
-        var inputEl = event.target;
-        var dropdownRef = 'promo_time_dropdown_' + pcIndex;
-        var dropdownEl = this.$refs[dropdownRef];
-        if (Array.isArray(dropdownEl)) dropdownEl = dropdownEl[0];
-        if (dropdownEl && !inputEl._timepickerInit) {
-          initPartTimePicker(inputEl, dropdownEl);
-        }
-      },
-      onPromoTimeChange(pcIndex, event) {
-        var minutes = parseTimeToMinutes(event.target.value);
-        if (minutes !== null) {
-          var h = Math.floor(minutes / 60);
-          var m = minutes % 60;
-          this.promoCodes[pcIndex].expires_at_time = (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
-          event.target.value = formatMinutesToTime(minutes);
-        } else {
-          this.promoCodes[pcIndex].expires_at_time = '';
-          event.target.value = '';
-        }
-      },
-      initTicketSalesStartDatePicker(ticketIndex) {
-        this.$nextTick(() => {
-          var inputs = document.querySelectorAll('.datepicker-ticket-sales-start');
-          var input = null;
-          inputs.forEach(function(el) {
-            if (el.getAttribute('data-ticket-index') == ticketIndex) input = el;
-          });
-          if (!input || input._flatpickr) return;
-          var defaultDate = this.tickets[ticketIndex].sales_start_at_date || null;
-          if (defaultDate) input.removeAttribute('value');
-          var fpLocale = window.flatpickrLocales ? window.flatpickrLocales[window.appLocale] : null;
-          var localeConfig = fpLocale ? { locale: fpLocale } : {};
-          var self = this;
-          var f = flatpickr(input, Object.assign({
-            allowInput: true,
-            enableTime: false,
-            altInput: true,
-            altFormat: "M j, Y",
-            dateFormat: "Y-m-d",
-            defaultDate: defaultDate,
-            onChange: function(selectedDates, dateStr) {
-              self.tickets[ticketIndex].sales_start_at_date = dateStr;
-            },
-          }, localeConfig));
-          if (f._input) f._input.onkeydown = () => false;
-        });
-      },
-      initAllTicketSalesStartDatePickers() {
-        for (var i = 0; i < this.tickets.length; i++) {
-          this.initTicketSalesStartDatePicker(i);
-        }
-      },
-      initTicketSalesStartTimePickerOnFocus(event, ticketIndex) {
-        var inputEl = event.target;
-        var dropdownRef = 'ticket_sales_start_time_dropdown_' + ticketIndex;
-        var dropdownEl = this.$refs[dropdownRef];
-        if (Array.isArray(dropdownEl)) dropdownEl = dropdownEl[0];
-        if (dropdownEl && !inputEl._timepickerInit) {
-          initPartTimePicker(inputEl, dropdownEl);
-        }
-      },
-      onTicketSalesStartTimeChange(ticketIndex, event) {
-        var minutes = parseTimeToMinutes(event.target.value);
-        if (minutes !== null) {
-          var h = Math.floor(minutes / 60);
-          var m = minutes % 60;
-          this.tickets[ticketIndex].sales_start_at_time = (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
-          event.target.value = formatMinutesToTime(minutes);
-        } else {
-          this.tickets[ticketIndex].sales_start_at_time = '';
-          event.target.value = '';
-        }
-      },
-      initTicketSalesEndDatePicker(ticketIndex) {
-        this.$nextTick(() => {
-          var inputs = document.querySelectorAll('.datepicker-ticket-sales-end');
-          var input = null;
-          inputs.forEach(function(el) {
-            if (el.getAttribute('data-ticket-index') == ticketIndex) input = el;
-          });
-          if (!input || input._flatpickr) return;
-          var defaultDate = this.tickets[ticketIndex].sales_end_at_date || null;
-          if (defaultDate) input.removeAttribute('value');
-          var fpLocale = window.flatpickrLocales ? window.flatpickrLocales[window.appLocale] : null;
-          var localeConfig = fpLocale ? { locale: fpLocale } : {};
-          var self = this;
-          var f = flatpickr(input, Object.assign({
-            allowInput: true,
-            enableTime: false,
-            altInput: true,
-            altFormat: "M j, Y",
-            dateFormat: "Y-m-d",
-            defaultDate: defaultDate,
-            onChange: function(selectedDates, dateStr) {
-              self.tickets[ticketIndex].sales_end_at_date = dateStr;
-            },
-          }, localeConfig));
-          if (f._input) f._input.onkeydown = () => false;
-        });
-      },
-      initAllTicketSalesEndDatePickers() {
-        for (var i = 0; i < this.tickets.length; i++) {
-          this.initTicketSalesEndDatePicker(i);
-        }
-      },
-      initTicketSalesEndTimePickerOnFocus(event, ticketIndex) {
-        var inputEl = event.target;
-        var dropdownRef = 'ticket_sales_end_time_dropdown_' + ticketIndex;
-        var dropdownEl = this.$refs[dropdownRef];
-        if (Array.isArray(dropdownEl)) dropdownEl = dropdownEl[0];
-        if (dropdownEl && !inputEl._timepickerInit) {
-          initPartTimePicker(inputEl, dropdownEl);
-        }
-      },
-      onTicketSalesEndTimeChange(ticketIndex, event) {
-        var minutes = parseTimeToMinutes(event.target.value);
-        if (minutes !== null) {
-          var h = Math.floor(minutes / 60);
-          var m = minutes % 60;
-          this.tickets[ticketIndex].sales_end_at_time = (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
-          event.target.value = formatMinutesToTime(minutes);
-        } else {
-          this.tickets[ticketIndex].sales_end_at_time = '';
-          event.target.value = '';
-        }
-      },
-      getNextAvailableEventFieldIndex() {
-        const usedIndices = Object.values(this.eventCustomFields || {}).map(f => f.index).filter(i => i);
-        for (let i = 1; i <= 10; i++) {
-          if (!usedIndices.includes(i)) {
-            return i;
-          }
-        }
-        return null;
-      },
-      addEventCustomField() {
-        const fieldCount = Object.keys(this.eventCustomFields || {}).length;
-        if (fieldCount >= 10) return;
-        const fieldKey = 'field' + Date.now();
-        const fieldIndex = this.getNextAvailableEventFieldIndex();
-        this.eventCustomFields = {
-          ...this.eventCustomFields,
-          [fieldKey]: { name: '', name_en: '', type: 'string', required: false, index: fieldIndex }
-        };
-      },
-      removeEventCustomField(fieldKey) {
-        const newFields = { ...this.eventCustomFields };
-        delete newFields[fieldKey];
-        this.eventCustomFields = newFields;
-      },
-      getEventCustomFieldCount() {
-        return Object.keys(this.eventCustomFields || {}).length;
-      },
-      getNextAvailableTicketFieldIndex(ticket) {
-        const usedIndices = Object.values(ticket.custom_fields || {}).map(f => f.index).filter(i => i);
-        for (let i = 1; i <= 10; i++) {
-          if (!usedIndices.includes(i)) {
-            return i;
-          }
-        }
-        return null;
-      },
-      addTicketVolumeDiscount(ticketIndex) {
-        const ticket = this.tickets[ticketIndex];
-        ticket.volume_discount = {
-          min_quantity: 2,
-          type: 'percentage',
-          value: 10,
-        };
-      },
-      removeTicketVolumeDiscount(ticketIndex) {
-        this.tickets[ticketIndex].volume_discount = null;
-      },
-      addTicketMaxPerOrder(ticketIndex) {
-        this.tickets[ticketIndex].max_per_order = 1;
-      },
-      removeTicketMaxPerOrder(ticketIndex) {
-        this.tickets[ticketIndex].max_per_order = null;
-      },
-      addTicketCustomField(ticketIndex) {
-        const ticket = this.tickets[ticketIndex];
-        if (!ticket.custom_fields) {
-          ticket.custom_fields = {};
-        }
-        const fieldCount = Object.keys(ticket.custom_fields).length;
-        if (fieldCount >= 10) return;
-        const fieldKey = 'field' + Date.now();
-        const fieldIndex = this.getNextAvailableTicketFieldIndex(ticket);
-        ticket.custom_fields = {
-          ...ticket.custom_fields,
-          [fieldKey]: { name: '', name_en: '', type: 'string', required: false, index: fieldIndex }
-        };
-      },
-      removeTicketCustomField(ticketIndex, fieldKey) {
-        const ticket = this.tickets[ticketIndex];
-        const newFields = { ...ticket.custom_fields };
-        delete newFields[fieldKey];
-        ticket.custom_fields = newFields;
-      },
-      reorderEventCustomFields(container) {
-        const items = container.querySelectorAll('[data-event-field-key]');
-        const newFields = {};
-        items.forEach(item => {
-          const key = item.dataset.eventFieldKey;
-          if (this.eventCustomFields[key]) {
-            newFields[key] = this.eventCustomFields[key];
-          }
-        });
-        this.eventCustomFields = newFields;
-      },
-      reorderTicketCustomFields(ticketIndex) {
-        const container = document.querySelector(`#ticket-${ticketIndex}-custom-fields`);
-        if (!container) return;
-        const items = container.querySelectorAll('[data-ticket-field-key]');
-        const ticket = this.tickets[ticketIndex];
-        const newFields = {};
-        items.forEach(item => {
-          const key = item.dataset.ticketFieldKey;
-          if (ticket.custom_fields[key]) {
-            newFields[key] = ticket.custom_fields[key];
-          }
-        });
-        ticket.custom_fields = newFields;
-      },
-      initCustomFieldsSortable() {
-        const self = this;
-        if (typeof Sortable === 'undefined') return;
-
-        const eventFieldsContainer = document.querySelector('#event-custom-fields-sortable');
-        if (eventFieldsContainer && !eventFieldsContainer._sortableInitialized) {
-          Sortable.create(eventFieldsContainer, {
-            handle: '.custom-field-drag-handle',
-            animation: 150,
-            ghostClass: 'opacity-50',
-            onEnd: () => self.reorderEventCustomFields(eventFieldsContainer),
-          });
-          eventFieldsContainer._sortableInitialized = true;
-        }
-
-        this.tickets.forEach((ticket, index) => {
-          const ticketContainer = document.querySelector(`#ticket-${index}-custom-fields`);
-          if (ticketContainer && !ticketContainer._sortableInitialized) {
-            Sortable.create(ticketContainer, {
-              handle: '.custom-field-drag-handle',
-              animation: 150,
-              ghostClass: 'opacity-50',
-              onEnd: () => self.reorderTicketCustomFields(index),
-            });
-            ticketContainer._sortableInitialized = true;
-          }
-        });
-      },
-      getTicketCustomFieldCount(ticketIndex) {
-        const ticket = this.tickets[ticketIndex];
-        return Object.keys(ticket.custom_fields || {}).length;
-      },
-      toggleExpireUnpaid() {
-        if (! this.event.expire_unpaid_tickets) {
-          this.event.expire_unpaid_tickets = 24;
-        } else {
-          this.event.expire_unpaid_tickets = 0;
-        }
-      },
       toggleCuratorGroupSelection(curatorId) {
         const groupSelection = document.getElementById(`curator_group_${curatorId}`);
         if (groupSelection) {
@@ -3235,7 +2332,7 @@ if (EventEditConfig.saveAsTemplate) {
       },
       removeIncludeDate(index) {
         document.querySelectorAll('#recurring-include-dates-items .datepicker-include-date').forEach(input => {
-          if (input._flatpickr) input._flatpickr.destroy();
+          forgetDatePicker(input);
         });
         this.recurringIncludeDates.splice(index, 1);
         if (this.recurringIncludeDates.length > 0) {
@@ -3256,7 +2353,7 @@ if (EventEditConfig.saveAsTemplate) {
       },
       removeExcludeDate(index) {
         document.querySelectorAll('#recurring-exclude-dates-items .datepicker-exclude-date').forEach(input => {
-          if (input._flatpickr) input._flatpickr.destroy();
+          forgetDatePicker(input);
         });
         this.recurringExcludeDates.splice(index, 1);
         if (this.recurringExcludeDates.length > 0) {
@@ -3409,20 +2506,6 @@ if (EventEditConfig.saveAsTemplate) {
         if (! this.event.tickets_enabled) { return 0; }
         return this.tickets.reduce(function (n, t) { return n + self.soldCount(t); }, 0);
       },
-      // "180 tickets · $4,800 if all sell": only when every type has a quantity and a date.
-      ticketCapacityLine() {
-        // Per date on a recurring event, which is what each type's quantity is.
-        if (! this.event.tickets_enabled || ! this.tickets.length) { return ''; }
-        var all = this.tickets.every(function (t) { return parseInt(t.quantity, 10) > 0; });
-        if (! all) { return ''; }
-        var total = 0, money = 0;
-        this.tickets.forEach(function (t) {
-          var q = parseInt(t.quantity, 10) || 0;
-          total += q;
-          money += q * (parseFloat(t.price) || 0);
-        });
-        return this.capacityTemplate.replace(':count', total).replace(':amount', this.ticketMoney(money));
-      },
       // One line for each row of the Tickets tab, from what is on screen.
       ticketRows() {
         var e = this.event;
@@ -3548,16 +2631,6 @@ if (EventEditConfig.saveAsTemplate) {
         return this.tickets.some(function (ticket) { return parseFloat(ticket.price) > 0; })
           // A free ticket with a donation takes money too, so it needs a way to pay as much.
           || (!! this.event.donations_enabled && ! this.event.rsvp_enabled);
-      },
-      // Donations are paid only through a gateway that charges the whole order online
-      // (Event::DONATION_GATEWAYS).
-      donationGatewayOk() {
-        return EventEditConfig.donationGateways.indexOf(this.event.payment_method) !== -1;
-      },
-      // The amounts checkout offers when none are typed, for the currency chosen on this page.
-      donationPlaceholders() {
-        const defaults = EventEditConfig.defaultDonationAmounts;
-        return defaults[String(this.event.ticket_currency_code || 'USD').toUpperCase()] || defaults.USD;
       },
       // EventRepo::saveEvent() turns Individual tickets off when any ticket type is a pass.
       hasPassTicket() {
@@ -3829,6 +2902,13 @@ if (EventEditConfig.saveAsTemplate) {
           warn: this.fanContentPending > 0,
         };
       },
+      // "Tickets elsewhere" saved as Not on sale yet and switched to On sale: Save makes the "tickets
+      // are on sale" mail due for everyone who asked and was not told yet (TicketPaymentEditor).
+      elsewhereWillEmail() {
+        var interest = this.ticketPaymentSetup.elsewhere.interest;
+        return this.ticketChoice === 'external' && interest.savedState === 'not_started'
+          && ! this.event.external_sale_state && interest.willEmail ? interest.willEmail : '';
+      },
       // What the save bar says. It answers one question: what will Save do, or what is in its way.
       barStatus() {
         var L = this.tabLabels;
@@ -3881,8 +2961,9 @@ if (EventEditConfig.saveAsTemplate) {
         } else if (this.savedSponsorCount > 0 && this.event.sponsor_mode !== 'custom') {
           removes.push(L.saving_removes_sponsors);
         }
-        // Not a removal: a correction kept while its original changes (translationStays).
-        standing = [standing, this.translationStays, this.faqStanding].filter(Boolean).join(' ');
+        // Not a removal: a correction kept while its original changes (translationStays), and the
+        // mail a ticket status moved from Not on sale yet to On sale sends (elsewhereWillEmail).
+        standing = [standing, this.translationStays, this.faqStanding, this.elsewhereWillEmail].filter(Boolean).join(' ');
         var withStanding = function (text) { return [text, standing].filter(Boolean).join(' '); };
         if (removes.length) {
           return { kind: 'text', text: withStanding(removes.join(' ')), strong: true };
@@ -3975,72 +3056,6 @@ if (EventEditConfig.saveAsTemplate) {
         return this.seatingBands.filter(band => !priced.has(String(band)));
       },
 
-      unmappedBandWarning() {
-        const plan = this.selectedSeatingPlan;
-        const bands = this.unmappedSeatingBands;
-        const seats = bands.reduce((n, b) => n + ((plan && plan.bandCounts && plan.bandCounts[b]) || 0), 0);
-
-        return EventEditConfig.t.seating_bands_unmapped
-          .replace(':bands', bands.join(', '))
-          .replace(':count', String(seats));
-      },
-
-      /**
-       * Does the payment schedule finish with enough runway before the event?
-       *
-       * Returns null when there is nothing to judge (no start date yet), true when it fits and
-       * false when the last payment would land too late. Mirrors
-       * InstallmentService::scheduleFitsBeforeEvent(); the server re-checks regardless, since the
-       * API and the importers never see this form.
-       */
-      installmentSchedulePreview() {
-        if (! this.event.installments_enabled || ! this.event.starts_at) return null;
-
-        const count = parseInt(this.event.installment_count) || 0;
-        if (count < 2) return null;
-
-        const start = new Date(this.event.starts_at.replace(' ', 'T') + 'Z');
-        if (isNaN(start.getTime())) return null;
-
-        // Month-end clamping, matching addMonthsNoOverflow: 31 Jan + 1 month is 28 Feb, and the
-        // step is always measured from the original day so it does not accumulate drift.
-        const today = new Date();
-        const addMonths = (d, n) => {
-          const day = d.getUTCDate();
-          const target = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1));
-          const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate();
-          target.setUTCDate(Math.min(day, lastDay));
-          return target;
-        };
-
-        const last = addMonths(today, count - 1);
-        const days = Math.max(7, parseInt(this.event.installment_final_days_before) || 14);
-        const deadline = new Date(start.getTime() - days * 86400000);
-
-        return { last: last, deadline: deadline, fits: last <= deadline, start: start, count: count };
-      },
-      installmentPreviewFits() {
-        const p = this.installmentSchedulePreview;
-        return p === null ? null : p.fits;
-      },
-      installmentPreviewText() {
-        const p = this.installmentSchedulePreview;
-        if (p === null) return '';
-
-        const fmt = (d) => d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
-
-        if (! p.fits) {
-          return EventEditConfig.t.installments_does_not_fit
-            .replace(':count', p.count)
-            .replace(':last', fmt(p.last))
-            .replace(':event', fmt(p.start));
-        }
-
-        return EventEditConfig.t.installment_preview
-          .replace(':first', EventEditConfig.t.due_today)
-          .replace(':count', p.count - 1)
-          .replace(':last', fmt(p.last));
-      },
       visibility: {
         get() {
           if (this.event.is_internal) return 'internal';
@@ -4068,73 +3083,8 @@ if (EventEditConfig.saveAsTemplate) {
         if (new Date(this.startsAt) <= new Date()) return EventEditConfig.t.boost_past_event;
         return '';
       },
-      filteredMembers() {
-        return this.members.filter(member => !this.selectedMembers.some(selected => selected.id === member.id));
-      },
-      filteredPeople() {
-        return this.filteredMembers.filter(member => ! member.is_booking);
-      },
-      filteredBookings() {
-        return this.filteredMembers.filter(member => member.is_booking);
-      },
-      // The list as the page was drawn, never what is left to pick: picking one would otherwise
-      // turn the search box back into a dropdown under the person using it.
-      memberPickerIsSearch() {
-        return this.members.length > this.memberPickerSearchFrom;
-      },
-      memberComboMatches() {
-        const query = (this.memberComboQuery || '').trim().toLocaleLowerCase();
-        const list = this.filteredPeople.concat(this.filteredBookings);
-        return query ? list.filter(member => (member.name || '').toLocaleLowerCase().includes(query)) : list;
-      },
-      memberComboShown() {
-        return this.memberComboMatches.slice(0, 50);
-      },
-      memberComboMore() {
-        return Math.max(0, this.memberComboMatches.length - 50);
-      },
-      memberComboMoreText() {
-        const n = this.memberComboMore;
-        return EventEditConfig.t.participant_picker_narrow.replace(':count', n.toLocaleString());
-      },
       hasLimitedPaidTickets() {
         return this.tickets.some(ticket => ticket.price > 0 && ticket.quantity > 0);
-      },
-      hasSameTicketQuantities() {
-        // Passes don't define seat capacity; judge combined mode on seat tickets only
-        // (mirrors Event::hasSameTicketQuantities() on the server).
-        const seatTickets = this.tickets.filter(ticket => !ticket.is_pass);
-        if (seatTickets.length <= 1) {
-          return false;
-        }
-
-        // Check that all seat tickets have quantities set
-        const ticketsWithQuantities = seatTickets.filter(ticket => ticket.quantity > 0);
-        if (ticketsWithQuantities.length !== seatTickets.length) {
-          return false;
-        }
-
-        // Check that all quantities are the same
-        const quantities = ticketsWithQuantities.map(ticket => ticket.quantity);
-        return new Set(quantities).size === 1;
-      },
-      getSameTicketQuantity() {
-        if (!this.hasSameTicketQuantities) {
-          return null;
-        }
-        return this.tickets.find(ticket => !ticket.is_pass && ticket.quantity > 0).quantity;
-      },
-      getTotalTicketQuantity() {
-        // Always return the sum of all seat-ticket quantities for display purposes
-        return this.tickets.filter(ticket => !ticket.is_pass).reduce((total, ticket) => total + (ticket.quantity || 0), 0);
-      },
-      getCombinedTotalQuantity() {
-        // For combined mode, the total should be the same as the individual quantity
-        // since we're treating it as a single pool of tickets
-        if (this.hasSameTicketQuantities) {
-          return this.getSameTicketQuantity;
-        }
-        return this.tickets.filter(ticket => !ticket.is_pass).reduce((total, ticket) => total + (ticket.quantity || 0), 0);
       },
       // One line for each row of the Engagement tab: the setting, not a description of the feature,
       // quiet when nothing is on. Waiting fan content is the red count beside the row (and the tab's
@@ -4183,13 +3133,6 @@ if (EventEditConfig.saveAsTemplate) {
         return this.event.sponsor_mode === 'custom'
           && !! ((this.sponsorForm.name || '').trim() || (this.sponsorForm.url || '').trim() || this.sponsorForm.file);
       },
-      // Something typed into the add form and not added yet. The form shows for "someone new" and
-      // also when there is nobody to pick from, which leaves memberType on its first value.
-      pendingMember() {
-        return !! (this.showMemberTypeRadio &&
-          (this.memberType === 'create_new' || this.filteredMembers.length === 0) &&
-          (this.memberName.trim() || this.memberEmail.trim() || this.memberPhone.trim() || this.memberYoutubeUrl.trim()));
-      },
     },
     watch: {
       // Growth funnel: the first time this person is shown the paid-ticket paywall. Immediate,
@@ -4233,29 +3176,9 @@ if (EventEditConfig.saveAsTemplate) {
         this.destroyPhoneInput('venue_phone_input');
 
         this.$nextTick(() => {
-            var defaultCountry = EventEditConfig.defaultCountry;
-            if (document.getElementById('venue_country_code_tel')) {
-                if (typeof window.destroyCountryInput === 'function') {
-                    window.destroyCountryInput('venue_country_code');
-                }
-                var ci = window.initCountryInput('venue_country_code', defaultCountry);
-                if (ci) ci.setCountry(defaultCountry);
-            }
-            this.bindVenueCountryChange();
+            this.startVenueCountry();
             this.initPhoneInput('venue_phone_input', (number) => { this.venuePhone = number; });
         });
-      },
-      memberType() {
-        this.memberSearchResults = [];
-        this.setFocusBasedOnMemberType();
-      },
-      memberPhone(newValue) {
-        clearTimeout(this._phoneSearchTimeout);
-        if (newValue && newValue.length >= 8) {
-          this._phoneSearchTimeout = setTimeout(() => {
-            this.searchByPhone();
-          }, 400);
-        }
       },
       venuePhone(newValue) {
         clearTimeout(this._venuePhoneSearchTimeout);
@@ -4280,27 +3203,14 @@ if (EventEditConfig.saveAsTemplate) {
         this.destroyPhoneInput('venue_phone_input');
         this.$nextTick(() => {
           this.initPhoneInput('venue_phone_input', (number) => { this.venuePhone = number; }, this.venuePhone);
-          if (document.getElementById('venue_country_code_tel')) {
-            if (typeof window.destroyCountryInput === 'function') {
-              window.destroyCountryInput('venue_country_code');
-            }
-            var ci = window.initCountryInput('venue_country_code', this.venueCountryCode);
-            if (ci) ci.setCountry(this.venueCountryCode);
-            this.bindVenueCountryChange();
-          }
+          this.startVenueCountry();
         });
       },
       isInPerson(newValue) {
         this.savePreferences();
         if (newValue) {
           this.$nextTick(() => {
-            if (document.getElementById('venue_country_code_tel')) {
-              if (typeof window.destroyCountryInput === 'function') {
-                window.destroyCountryInput('venue_country_code');
-              }
-              window.initCountryInput('venue_country_code', this.venueCountryCode);
-              this.bindVenueCountryChange();
-            }
+            this.startVenueCountry();
             this.initPhoneInput('venue_phone_input', (number) => { this.venuePhone = number; }, this.venuePhone);
           });
         } else {
@@ -4317,21 +3227,6 @@ if (EventEditConfig.saveAsTemplate) {
         handler(newValue, oldValue) {
           if (!this.eventName && newValue.length === 1) {
             this.eventName = newValue[0].name;
-          }
-          
-          // Clean up sendEmailToMembers/sendSmsToMembers for removed members
-          if (oldValue && Array.isArray(oldValue)) {
-            oldValue.forEach(oldMember => {
-              const newMember = newValue.find(m => m.id === oldMember.id);
-              if (!newMember) {
-                if (oldMember.email && this.sendEmailToMembers[oldMember.email] !== undefined) {
-                  delete this.sendEmailToMembers[oldMember.email];
-                }
-                if (oldMember.phone && this.sendSmsToMembers[oldMember.phone] !== undefined) {
-                  delete this.sendSmsToMembers[oldMember.phone];
-                }
-              }
-            });
           }
         },
         deep: true
@@ -4367,7 +3262,6 @@ if (EventEditConfig.saveAsTemplate) {
       },
     },
     mounted() {
-      this.showMemberTypeRadio = this.selectedMembers.length === 0;
       setTimeout(() => {
         this.presetArmed = true;
       }, 800);
@@ -4382,8 +3276,6 @@ if (EventEditConfig.saveAsTemplate) {
         }
         this.event[field.id] = field._easyMDE.value();
       });
-      // The add form's phone field, wired once: its element is always on the page.
-      this.$nextTick(() => this.initPhoneInput('member_phone_input', (number) => { this.memberPhone = number; }));
       this.$nextTick(() => updateRecurringFieldVisibility());
 
       const isCloned = EventEditConfig.isCloned;
@@ -4450,34 +3342,22 @@ if (EventEditConfig.saveAsTemplate) {
         if (self.isRecurring && (self.recurringIncludeDates.length > 0 || self.recurringExcludeDates.length > 0)) {
           self.initAllRecurringDatePickers();
         }
-        if (self.promoCodes.length > 0) {
-          self.initAllPromoDatePickers();
+        if (self.promoCodes.length > 0 && self.$refs.promoCodesEditor) {
+          self.$refs.promoCodesEditor.initAllPromoDatePickers();
         }
-        self.initAllTicketSalesStartDatePickers();
-        self.initAllTicketSalesEndDatePickers();
+        if (self.$refs.ticketTypes) {
+          self.$refs.ticketTypes.initAllTicketSalesStartDatePickers();
+          self.$refs.ticketTypes.initAllTicketSalesEndDatePickers();
+        }
       });
       
       // Initialize venue phone input if venue section is visible
       if (this.isInPerson) {
         this.$nextTick(() => {
           this.initPhoneInput('venue_phone_input', (number) => { this.venuePhone = number; }, this.venuePhone);
-          if (document.getElementById('venue_country_code_tel')) {
-            window.initCountryInput('venue_country_code', this.venueCountryCode);
-          }
-          this.bindVenueCountryChange();
+          this.startVenueCountry();
         });
       }
-
-      // Initialize sendEmailToMembers/sendSmsToMembers for existing selectedMembers
-      this.selectedMembers.forEach(member => {
-        if ((member.id && member.id.toString().startsWith('new_')) || !member.user_id) {
-          if (member.email) {
-            this.sendEmailToMembers[member.email] = false;
-          } else if (member.phone) {
-            this.sendSmsToMembers[member.phone] = false;
-          }
-        }
-      });
 
       // Unsaved changes warning
       var dirtyForm = document.querySelector('form[enctype]');
@@ -4528,18 +3408,22 @@ if (EventEditConfig.saveAsTemplate) {
       window.addEventListener('beforeunload', (e) => {
           if (this.isDirty && !window._skipUnsavedWarning) { e.preventDefault(); e.returnValue = ''; }
       });
-
-      this.$nextTick(() => this.initCustomFieldsSortable());
     },
-    updated() {
-      this.$nextTick(() => this.initCustomFieldsSortable());
-    }
   });
   app.component('gallery-editor', window.EsGallery.component);
   app.component('event-polls', EventPolls);
   app.component('event-sponsors', EventSponsors);
   app.component('event-agenda', EventAgenda);
   app.component('event-faq', EventFaq);
+  app.component('event-lineup', EventLineup);
+  app.component('event-promo-codes', EventPromoCodes);
+  app.component('event-addons', EventAddons);
+  app.component('event-checkout', EventCheckout);
+  app.component('event-sales-rules', EventSalesRules);
+  app.component('event-payment', EventPayment);
+  app.component('event-tickets-elsewhere', EventTicketsElsewhere);
+  app.component('event-seating', EventSeating);
+  app.component('event-ticket-types', EventTicketTypes);
   app.directive('typed-text', typedText);
   const vueInstance = app.mount('#app');
 

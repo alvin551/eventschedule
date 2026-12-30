@@ -20,6 +20,7 @@ use App\Models\TicketWaitlist;
 use App\Models\TranslationOverride;
 use App\Models\TranslationSuggestion;
 use App\Models\User;
+use App\Models\Webhook;
 use App\Services\Translation\TranslationOverrideService;
 use App\Utils\UrlUtils;
 use Carbon\Carbon;
@@ -1193,6 +1194,34 @@ class PageScriptsJourneyTest extends DuskTestCase
     }
 
     /**
+     * An order's menu has Send email, which mails the buyer their tickets again. On an install that
+     * sends no mail the server answers 422 with the reason ("set up email first"), as the Feedback
+     * tab's resend shows it; this one threw on any answer that was not 200, so it said only "Failed
+     * to send email" and put "Request failed" in the console.
+     */
+    public function test_the_order_menus_send_email_says_what_the_server_said(): void
+    {
+        $owner = $this->person('Lisa Simpson', 'lisa@gmail.com');
+        $role = $this->role($owner, 'talent', 'lisasimpson', 'Lisa Simpson Quartet');
+        [$event, $ticket] = $this->salesEvent($owner, $role);
+        $sale = $this->salesSale($event, $ticket, 'Ned Flanders');
+        Cache::flush();
+
+        $this->browse(function (Browser $browser) use ($owner, $sale) {
+            $this->watchErrors($browser);
+            $browser->loginAs($owner)->visit('/sales')->waitForText('Ned Flanders', 10);
+            $id = UrlUtils::encodeId($sale->id);
+            $browser->script('document.querySelector("[data-resend-email=\"'.$id.'\"]").click();');
+
+            $toasts = fn () => $browser->script('return Array.prototype.map.call(document.querySelectorAll(".toastify"), function (t) { return t.textContent; }).join(" ");')[0];
+            $browser->waitUsing(10, 100, fn () => $toasts() !== '', 'Send email never said anything.');
+            $said = $toasts();
+            $this->assertTrue(str_contains($said, __('messages.email_not_configured')) || str_contains($said, __('messages.email_sent_successfully')), 'Send email said: '.$said);
+            $this->assertNoErrors($browser, 'send email');
+        });
+    }
+
+    /**
      * The agenda scanner (event/scan-agenda, its Vue app). A test browser has no camera and the
      * picture would be read by an outside service, so both are stood in for in the browser before
      * the page loads: the camera is a drawn canvas, and the request that reads the picture answers
@@ -1485,5 +1514,207 @@ class PageScriptsJourneyTest extends DuskTestCase
         $this->assertSame([20.0, 'USD', 'cash'], [(float) $type->price, $type->currency_code, $type->payment_method]);
         $this->assertSame([true, true], [(bool) $type->ask_phone, (bool) $type->require_phone]);
         $this->assertSame($owner->id, (int) $type->host_user_id);
+    }
+
+    /**
+     * The settings page's own script (profile/edit): with nothing stored it opens the first
+     * section and writes it into the address, holding the page at the top while it loads; a
+     * section pressed (in the list or a phone's header) is shown alone, marked in both, written
+     * into the address and remembered for the next visit; an address changed in place opens what
+     * it names; ?tab= opens a row of the profile and ?highlight= rings the field it names; a
+     * [data-reveal] link shows and hides what it names and puts the cursor in it; a form saved
+     * from inside a row opens that row again on the next page, once, and a save called off is
+     * not remembered. What ProfileTest holds already (an address naming a row, a field or a
+     * block, a refused save, the dots) is not repeated here.
+     */
+    public function test_the_settings_page_opens_remembers_and_reopens_its_sections(): void
+    {
+        $owner = $this->person('Lisa Simpson', 'lisa@gmail.com');
+        $this->role($owner, 'talent', 'lisasimpson', 'Lisa Simpson Quartet');
+        Webhook::create(['user_id' => $owner->id, 'url' => 'https://hooks.example.org/in', 'secret' => 's1', 'is_active' => true]);
+
+        $this->browse(function (Browser $browser) use ($owner) {
+            $this->watchErrors($browser);
+            $run = fn (string $js) => $browser->script($js)[0] ?? null;
+            $settled = 'window._settingsLoading === false';
+            $open = function (string $query) use ($browser, $settled) {
+                $browser->visit('/settings?'.$query)->waitUntil('document.readyState === "complete" && '.$settled, 10);
+            };
+            $shown = fn () => $run('return Array.prototype.filter.call(document.querySelectorAll(".section-content"), function (s) { return s.style.display === "block"; }).map(function (s) { return s.id; });');
+            $marked = fn () => $run('return [".section-nav-link.nav-active", ".mobile-section-header.active"].map(function (q) { return Array.prototype.map.call(document.querySelectorAll(q), function (a) { return a.dataset.section; }).join(); });');
+
+            $browser->loginAs($owner)->visit('/settings?v=clear')->waitUntil('document.readyState === "complete" && '.$settled, 10);
+            // The two keys rows used to be remembered by are cleared, since rows start closed.
+            $run('localStorage.removeItem("lastSettingsSection"); sessionStorage.removeItem("settingsOpenRow"); localStorage.setItem("profileActiveTab", "localization"); localStorage.setItem("paymentActiveTab", "payment-url");');
+
+            // Nothing stored: the first section, named in the address, the page at the top, the
+            // profile's save bar with it.
+            $open('v=1');
+            $this->assertSame(['section-profile'], $shown());
+            $this->assertSame(['section-profile', 'section-profile'], $marked());
+            $this->assertSame(['#section-profile', 0, false], $run('return [window.location.hash, window.scrollY, document.getElementById("profile-save-bar-wrap").hidden];'));
+            $this->assertSame([null, null], $run('return [localStorage.getItem("profileActiveTab"), localStorage.getItem("paymentActiveTab")];'));
+
+            // A section pressed in the list: shown alone, marked, in the address, remembered.
+            $run('document.querySelector(".section-nav-link[data-section=\'section-security\']").click();');
+            $this->assertSame(['section-security'], $shown());
+            $this->assertSame(['section-security', 'section-security'], $marked());
+            $this->assertSame(['#section-security', 'section-security', true], $run('return [window.location.hash, localStorage.getItem("lastSettingsSection"), document.getElementById("profile-save-bar-wrap").hidden];'));
+            $open('v=2');
+            $this->assertSame(['section-security'], $shown(), 'The section visited last was not opened again.');
+
+            // A phone's header, and an address changed in place.
+            $run('document.querySelector(".mobile-section-header[data-section=\'section-developers\']").click();');
+            $this->assertSame(['section-developers'], $shown());
+            $this->assertSame(['section-developers', 'section-developers'], $marked());
+            $run('window.location.hash = "#section-payment-methods";');
+            $browser->waitUsing(5, 100, fn () => $shown() === ['section-payment-methods'], 'A changed address did not open its section.');
+
+            // ?tab= opens a row of the profile; ?highlight= rings the field it names.
+            $open('tab=localization');
+            $this->assertSame(['section-profile'], $shown());
+            $browser->assertAttribute('button.profile-tab[data-tab="localization"]', 'aria-expanded', 'true');
+            // With another section remembered, so the profile is shown only because the field is in it.
+            $run('document.querySelector(".section-nav-link[data-section=\'section-security\']").click();');
+            $open('highlight=suggestions');
+            $this->assertSame(['section-profile'], $shown());
+            $this->assertTrue($run('return document.getElementById("suggestions-field").classList.contains("ring-2");'), 'The field was not ringed.');
+
+            // A [data-reveal] link shows what it names, with the cursor in it, and hides it again.
+            $browser->visit('/settings?v=3#section-webhooks')->waitFor('#section-webhooks', 10)->waitUntil($settled, 10);
+            $reveal = fn () => $run('var f = document.getElementById("webhook-add-form"); var b = document.querySelector("[data-reveal=\'webhook-add-form\']"); return [f.hidden, b.getAttribute("aria-expanded"), document.activeElement ? document.activeElement.id : null];');
+            $this->assertSame([true, 'false'], array_slice($reveal(), 0, 2));
+            $run('document.querySelector("[data-reveal=\'webhook-add-form\']").click();');
+            $this->assertSame([false, 'true', 'webhook_url_new'], $reveal());
+            $run('document.querySelector("[data-reveal=\'webhook-add-form\']").click();');
+            $this->assertSame([true, 'false'], array_slice($reveal(), 0, 2));
+
+            // A form saved from inside a row: that row opens again on the next page, once. A submit
+            // event is dispatched, not a real one, so nothing is posted; one called off is not kept.
+            $browser->visit('/settings?v=4#payment-tab-payment-url')->waitFor('#payment_url', 10)->waitUntil($settled, 10);
+            $run('var f = document.querySelector("#payment-tab-payment-url form"); f.addEventListener("submit", function (e) { e.preventDefault(); }, { once: true }); f.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));');
+            $this->assertNull($run('return sessionStorage.getItem("settingsOpenRow");'), 'A save called off was remembered.');
+            $run('document.querySelector("#payment-tab-payment-url form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));');
+            $this->assertSame('payment:payment-url', $run('return sessionStorage.getItem("settingsOpenRow");'));
+            $open('v=5');
+            $this->assertSame(['section-payment-methods'], $shown());
+            $browser->assertAttribute('button.payment-tab[data-tab="payment-url"]', 'aria-expanded', 'true');
+            $this->assertNull($run('return sessionStorage.getItem("settingsOpenRow");'));
+            $open('v=6');
+            $browser->assertAttribute('button.payment-tab[data-tab="payment-url"]', 'aria-expanded', 'false');
+
+            $this->assertNoErrors($browser, 'settings page');
+        });
+    }
+
+    /**
+     * The embed dialog every tab of a schedule carries (components/embed-modal): Embed Schedule in
+     * the actions menu opens it on the calendar with its address, its code and its preview built
+     * from the pickers; each picker rewrites all three; the signup form shows its own parts, its
+     * own code and a preview the form sizes; Copy copies and says so; Escape, a press outside and
+     * Close shut it; an address ending in #embed opens it named for what the setup guide asked,
+     * now or later, and closing it takes the #embed off; the Followers tab opens it on the form.
+     */
+    public function test_the_embed_dialog_builds_its_code_from_the_pickers(): void
+    {
+        $owner = $this->person('Lisa Simpson', 'lisa@gmail.com');
+        $this->role($owner, 'talent', 'lisasimpson', 'Lisa Simpson Quartet');
+        $base = 'http://127.0.0.1:8000/lisasimpson?embed=true';
+
+        $this->browse(function (Browser $browser) use ($owner, $base) {
+            $this->watchErrors($browser);
+            $run = fn (string $js) => $browser->script($js)[0] ?? null;
+            $state = fn () => $run('var m = document.getElementById("embed-modal"); var f = document.getElementById("embed-preview-iframe"); var shown = []; Array.prototype.forEach.call(m.querySelectorAll("[data-embed-for]"), function (e) { var v = e.getAttribute("data-embed-for"); if (! e.hidden && shown.indexOf(v) === -1) shown.push(v); }); return { open: ! m.classList.contains("hidden"), widget: document.getElementById("embed-widget").value, url: document.getElementById("embed-url").value, code: document.getElementById("iframe-code").value, preview: f.getAttribute("src") || "", height: f.getAttribute("height"), box: document.getElementById("embed-preview-box").style.height, shown: shown, overflow: document.body.style.overflow };');
+            $pick = function (string $id, string $value) use ($run) {
+                $run('var s = document.getElementById("'.$id.'"); s.value = "'.$value.'"; s.dispatchEvent(new Event("change", { bubbles: true }));');
+            };
+            $ready = 'document.readyState === "complete"';
+
+            $browser->loginAs($owner)->visit('/lisasimpson/schedule')->waitFor('#admin-tabs')->waitUntil($ready, 10);
+            $this->assertFalse($state()['open']);
+
+            // Embed Schedule: the calendar, shown on the website by default.
+            $run('document.getElementById("embed-schedule-link").click();');
+            $s = $state();
+            $this->assertTrue($s['open']);
+            $this->assertSame(['calendar', $base.'&events=onsite', $base.'&events=onsite', '800', '300px', ['calendar'], 'hidden'], [$s['widget'], $s['url'], $s['preview'], $s['height'], $s['box'], $s['shown'], $s['overflow']]);
+            $this->assertStringStartsWith('<iframe src="'.$base.'&events=onsite" title="', $s['code']);
+            $this->assertStringContainsString("</iframe>\n<script src=\"http://127.0.0.1:8000/embed.js\" async></script>", $s['code']);
+
+            // Each picker rewrites the address, the code and the preview.
+            $pick('embed-layout', 'list');
+            $this->assertSame([$base.'&layout=list&events=onsite', $base.'&layout=list&events=onsite'], [$state()['url'], $state()['preview']]);
+            $pick('embed-events', '');
+            $s = $state();
+            $this->assertSame($base.'&layout=list', $s['url']);
+            $this->assertStringNotContainsString('embed.js', $s['code'], 'Events opened in a new tab need no script beside the frame.');
+            $pick('embed-theme', 'dark');
+            $this->assertSame($base.'&layout=list&dark=true', $state()['url']);
+            $pick('embed-theme', 'light');
+            $this->assertSame($base.'&layout=list&dark=false', $state()['url']);
+
+            // The signup form: its own parts, code and preview, which the form sizes itself.
+            $pick('embed-widget', 'subscribe');
+            $s = $state();
+            $this->assertSame([$base.'&form=subscribe&dark=false', '520', 'auto', ['subscribe']], [$s['url'], $s['height'], $s['box'], $s['shown']]);
+            $this->assertStringContainsString('height="520"', $s['code']);
+            $this->assertStringContainsString('e.data.type!=="eventschedule:resize"', $s['code']);
+            $browser->waitUsing(15, 200, fn () => (bool) preg_match('/^\d+px$/', (string) $run('return document.getElementById("embed-preview-iframe").style.height;')), 'The signup form never sized its preview.');
+            $pick('embed-widget', 'calendar');
+            $this->assertSame(['', '800', '300px'], [$run('return document.getElementById("embed-preview-iframe").style.height;'), $state()['height'], $state()['box']]);
+
+            // Copy copies, and its button says so for a moment.
+            $run('Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: function (t) { window.__copied = t; return Promise.resolve(); } } });');
+            $run('document.getElementById("embed-url-btn").click();');
+            $browser->waitUsing(5, 100, fn () => $run('return window.__copied;') === $base.'&layout=list&dark=false', 'The address was not copied.');
+            $this->assertStringContainsString('M4.5 12.75l6 6 9-13.5', $run('return document.getElementById("embed-url-btn").innerHTML;'));
+            $run('document.getElementById("iframe-code-btn").click();');
+            $browser->waitUsing(5, 100, fn () => $run('return window.__copied;') === $state()['code'], 'The code was not copied.');
+
+            // Escape shuts it and gives the page its scroll back.
+            $run('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));');
+            $this->assertSame([false, 'auto'], [$state()['open'], $state()['overflow']]);
+
+            // Opened again with nothing changed, the preview is not fetched again.
+            $browser->waitUsing(15, 200, fn () => $run('var f = document.getElementById("embed-preview-iframe"); try { return f.contentWindow.location.href === f.src && f.contentDocument.readyState === "complete"; } catch (e) { return false; }'), 'The preview never loaded.');
+            $run('document.getElementById("embed-preview-iframe").contentWindow.__laneIMark = 1;');
+            $run('document.getElementById("embed-schedule-link").click();');
+            $browser->pause(1500);
+            $this->assertSame(1, $run('var w = document.getElementById("embed-preview-iframe").contentWindow; return w.__laneIMark || null;'), 'The preview was fetched again.');
+            $run('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));');
+
+            // Opened again after the signup form was picked: Embed Schedule always means the calendar.
+            $run('document.getElementById("embed-schedule-link").click();');
+            $pick('embed-widget', 'subscribe');
+            $run('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));');
+            $run('document.getElementById("embed-schedule-link").click();');
+            $this->assertSame([true, 'calendar', ['calendar']], [$state()['open'], $state()['widget'], $state()['shown']]);
+            // A press inside the dialog leaves it open; one outside it shuts it.
+            $run('document.getElementById("embed-url").click();');
+            $this->assertTrue($state()['open']);
+            $run('document.getElementById("admin-tabs").click();');
+            $this->assertFalse($state()['open']);
+
+            // #embed (the setup guide's link): opened on load, named for what was asked, with the
+            // copy button's words; Close takes the #embed off so the same link opens it again.
+            $browser->visit('/lisasimpson/schedule?v=2#embed')->waitFor('#admin-tabs')->waitUntil($ready, 10);
+            $s = $state();
+            $this->assertSame([true, 'calendar'], [$s['open'], $s['widget']]);
+            $this->assertSame(__('messages.import_panel_embed'), $run('return document.querySelector("#modal-title [data-embed-for=\'calendar\']").textContent;'));
+            $this->assertSame(__('messages.setup_guide_copy_code'), $run('var l = document.querySelector("#iframe-code-btn [data-embed-copy-label]"); return l ? l.textContent : null;'));
+            $run('document.querySelector("#embed-modal .js-close-embed-modal").click();');
+            $this->assertSame([false, ''], [$state()['open'], $run('return window.location.hash;')]);
+            $run('window.location.hash = "#embed";');
+            $browser->waitUsing(5, 100, fn () => $state()['open'], 'A changed address did not open the dialog.');
+            $this->assertSame(1, $run('return document.querySelectorAll("#iframe-code-btn [data-embed-copy-label]").length;'), 'The copy button\'s words are added once.');
+            $this->assertNoErrors($browser, 'embed dialog');
+
+            // The Followers tab, with nobody following yet: its button opens the signup form.
+            $browser->visit('/lisasimpson/followers')->waitFor('.js-open-subscribe-embed')->waitUntil($ready, 10);
+            $run('document.querySelector(".js-open-subscribe-embed").click();');
+            $s = $state();
+            $this->assertSame([true, 'subscribe', ['subscribe'], $base.'&form=subscribe'], [$s['open'], $s['widget'], $s['shown'], $s['url']]);
+            $this->assertNoErrors($browser, 'embed dialog from the Followers tab');
+        });
     }
 }

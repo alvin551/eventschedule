@@ -7,7 +7,7 @@ use App\Services\Media\ImageUtils;
 class OpenAIUtils
 {
     /**
-     * Send a text prompt to OpenAI GPT-4o and return parsed JSON response.
+     * Send a text prompt to OpenAI and return the parsed JSON response.
      * Matches the return format of GeminiClient::sendRequest().
      *
      * @return array|null Parsed response data or null on failure
@@ -47,7 +47,7 @@ class OpenAIUtils
         $messages[] = ['role' => 'user', 'content' => $content];
 
         $data = [
-            'model' => ! empty($options['model']) ? $options['model'] : config('services.openai.'.($purpose === 'translation' ? 'translation_model' : 'content_model'), 'gpt-4o'),
+            'model' => ! empty($options['model']) ? $options['model'] : config('services.openai.'.($purpose === 'translation' ? 'translation_model' : 'content_model'), 'gpt-6.2-sol'),
             'messages' => $messages,
             'response_format' => ['type' => 'json_object'],
         ];
@@ -72,7 +72,6 @@ class OpenAIUtils
         $response = curl_exec($ch);
         $curlErrno = curl_errno($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
 
         if ($curlErrno === CURLE_OPERATION_TIMEDOUT) {
             $exception = new \Exception('OpenAI API text request timed out');
@@ -182,7 +181,7 @@ class OpenAIUtils
             throw new \Exception('No AI image generation API key is configured');
         }
 
-        $model = config('services.openai.image_model', 'gpt-image-1.5');
+        $model = config('services.openai.image_model', 'gpt-image-2.6-flare');
         $size = self::mapAspectRatioToSize($aspectRatio, $model);
 
         if (config('app.is_testing')) {
@@ -207,7 +206,6 @@ class OpenAIUtils
         $response = curl_exec($ch);
         $curlErrno = curl_errno($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
 
         if ($curlErrno === CURLE_OPERATION_TIMEDOUT) {
             \Log::warning('OpenAI image generation request timed out', [
@@ -253,7 +251,7 @@ class OpenAIUtils
             throw new \Exception('No AI image generation API key is configured');
         }
 
-        $model = config('services.openai.image_model', 'gpt-image-1.5');
+        $model = config('services.openai.image_model', 'gpt-image-2.6-flare');
         $size = self::mapAspectRatioToSize($aspectRatio, $model);
 
         if (config('app.is_testing')) {
@@ -407,7 +405,6 @@ class OpenAIUtils
             $response = curl_multi_getcontent($ch);
             $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
             curl_multi_remove_handle($mh, $ch);
-            curl_close($ch);
 
             try {
                 $results[$key] = self::processImageGenerationResponse($response, $httpCode, $prompt);

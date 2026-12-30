@@ -6,6 +6,7 @@ use App\Models\Event;
 use App\Models\Group;
 use App\Models\Role;
 use App\Queries\Schedules\ListingTargets;
+use App\Services\Outbound\ScheduleWebhooks;
 use App\Services\Schedules\CuratorSourceService;
 use App\Services\Schedules\ScheduleAccess;
 use App\Services\Ticketing\TicketPresets;
@@ -89,9 +90,17 @@ final class SyncListings
             $selectedCurators[] = $attachedId;
         }
 
+        // A curator the saver only follows that lists the event through its own sources is left
+        // off the form (AlsoListOn), so it is kept here as the form used to post it ticked: sync()
+        // then leaves its row whole (its sub-schedule, its translations), where dropping and
+        // relinking it put the source's sub-schedule back.
+        $selectedCurators = array_merge($selectedCurators, $this->followedAndListedAutomatically($event, $availableSchedules));
+
+        // One query for all of them, in the order they were named.
+        $selectedCurators = array_values(array_unique(array_filter(array_map('intval', $selectedCurators))));
+        $curators = Role::whereIn('id', $selectedCurators)->get()->keyBy('id');
         foreach ($selectedCurators as $curatorId) {
-            $curator = Role::find($curatorId);
-            if ($curator) {
+            if ($curator = $curators->get($curatorId)) {
                 $roles[] = $curator;
                 $roleIds[] = $curator->id;
             }
@@ -143,15 +152,60 @@ final class SyncListings
 
         [$autoSourcedBefore, $pivotBefore, $declinedBefore] = $this->pivotsBefore($event);
 
-        $event->roles()->sync($roleIds);
+        $attached = $event->roles()->sync($roleIds)['attached'];
 
         $this->answerEachSchedule($choice, $event, $currentRole, $user, $roles, $keptNotNamed, $declinedBefore);
 
-        $this->syncCuratorSources($event, $choice, $currentRole, $userVisibleIds, $tickedCurators, $autoSourcedBefore);
+        // A box can only remove what the saver RUNS: a curator they merely follow lists the event
+        // through its own sources, and only its own team takes it off (Uncurate).
+        $runIds = $availableSchedules->filter(fn ($schedule) => ($schedule->pivot->level ?? null) !== 'follower')->pluck('id')->all();
+
+        $this->syncCuratorSources($event, $choice, $currentRole, $runIds, $tickedCurators, $autoSourcedBefore, $existingAttachedIds);
 
         $this->restoreAutoSourcedPivots($event, $pivotBefore);
 
+        $this->tellWhoIsAsked($event, $roles, $attached, $currentRole);
+
         return $roles;
+    }
+
+    /**
+     * The webhook of each schedule this save has put the event on, which sends only for one that
+     * is left waiting (ScheduleWebhooks::requested()). Not the schedule the save runs through:
+     * where a guest is sending it an event, the form they used tells it, once it is complete.
+     *
+     * @param  list<int|string>  $attached  the schedules this save added
+     */
+    private function tellWhoIsAsked(Event $event, array $roles, array $attached, $currentRole): void
+    {
+        $told = [];
+
+        foreach ($roles as $role) {
+            if ($role && in_array((int) $role->id, array_map('intval', $attached), true)
+                && $role->id !== $currentRole?->id && ! isset($told[$role->id])) {
+                $told[$role->id] = true;
+                ScheduleWebhooks::requested($role, $event);
+            }
+        }
+    }
+
+    /** The curators the saver only follows that list this event through their sources, accepted. */
+    private function followedAndListedAutomatically(Event $event, $availableSchedules): array
+    {
+        $followed = $availableSchedules->filter(fn ($schedule) => ($schedule->pivot->level ?? null) === 'follower')->pluck('id')->all();
+
+        if (! $event->exists || ! $followed) {
+            return [];
+        }
+
+        return DB::table('event_role')
+            ->where('event_id', $event->id)
+            ->whereIn('role_id', $followed)
+            ->where('is_auto_sourced', true)
+            ->where('is_accepted', true)
+            ->pluck('role_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
     }
 
     /**
@@ -434,7 +488,7 @@ final class SyncListings
         return $groupId && Group::where('id', $groupId)->where('role_id', $roleId)->exists();
     }
 
-    protected function syncCuratorSources(Event $event, ListingChoice $choice, ?Role $currentRole, array $userVisibleIds, array $tickedCurators, $autoSourcedBefore): void
+    protected function syncCuratorSources(Event $event, ListingChoice $choice, ?Role $currentRole, array $userVisibleIds, array $tickedCurators, $autoSourcedBefore, array $attachedBefore = []): void
     {
         app(CuratorSourceService::class)->syncEvent($event);
 
@@ -461,16 +515,27 @@ final class SyncListings
         // rather than the pre-save snapshot, so a hand-curated row the source has now adopted is
         // caught too.
         if ($choice->boolean('curators_submitted')) {
+            $shownTicked = array_map(fn ($id) => (int) UrlUtils::decodeId($id), array_filter((array) $choice->input('curators_shown_ticked', []), 'is_string'));
+
             // The schedule being edited is deliberately left out of that tab
             // (event/edit.blade.php filters it from $schedules), so it is absent from
             // curators[] on every save and must never be read as an untick - otherwise
             // saving a sourced event from the curator's own form drops it off that
             // curator. Same guard the detach loop above uses.
-            $unticked = array_values(array_diff(
+            //
+            // And only a box the user saw ticked: a curator the event was ALREADY on, or one the
+            // form drew ticked (curators_shown_ticked: a copy ticks the source's curators). A box
+            // the user never saw ticked was not unticked. A curator that follows the saver's venue
+            // (a source) and that the saver follows (so it is in the tab) sat unticked on every
+            // NEW event and every copy, and each save turned off the listing its source had just
+            // made: one curator lost 28 of 40 coming events that way (2026-12). $userVisibleIds
+            // here is the curators the saver RUNS (handle()): one they only follow is not theirs to
+            // take an event off.
+            $unticked = array_values(array_intersect(array_diff(
                 $userVisibleIds,
                 $tickedCurators,
                 array_filter([$currentRole?->id])
-            ));
+            ), array_map('intval', array_merge($attachedBefore, $shownTicked))));
 
             if ($unticked) {
                 $tombstoned = array_merge($tombstoned, DB::table('event_role')

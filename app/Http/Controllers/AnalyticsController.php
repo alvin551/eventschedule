@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Sessions\RealtimeSalt;
 use App\Models\Event;
 use App\Models\User;
 use App\Services\Analytics\AnalyticsService;
@@ -51,9 +52,9 @@ class AnalyticsController extends Controller
 
         ['selectedEventId' => $selectedEventId, 'selectedEvent' => $selectedEvent, 'tabEventId' => $tabEventId] = $this->eventFilter($request, $user, $roles, $selectedRoleId, $ownedDataOnly);
 
-        // Get events list for the dropdown (only when a schedule is selected). The Realtime tab
-        // has no event picker: it is every page of the schedule, for the last half hour.
+        // The picker's events (none on Realtime, every page for the last half hour), and how many there are past its limit.
         $events = $selectedRoleId && $tab !== 'realtime' ? $analytics->getEventsForSchedule($selectedRoleId, $ownedDataOnly) : collect();
+        $realtimeTab['eventsTotal'] = $events->count() < AnalyticsService::PICKER_LIMIT ? $events->count() : $analytics->countEventsForSchedule($selectedRoleId, $ownedDataOnly);
 
         // Resolve the selected event's display name for the initial (pre-Vue-mount) render of the
         // picker. From the event itself, never from the list: the id below filters every panel
@@ -71,8 +72,8 @@ class AnalyticsController extends Controller
             $roles = $user->manageableRoles()->sortBy('name', SORT_NATURAL | SORT_FLAG_CASE)->values();
             $selectedRoleId = $realtimeRoleId;
             $realtime = [
-                'payload' => ScheduleActivity::trafficPayload($request, $user, $realtimeRoleId),
-                'activity' => ScheduleActivity::railPayload($request, $user, $realtimeRoleId),
+                'payload' => ScheduleActivity::trafficPayload($user, RealtimeSalt::of($request), $realtimeRoleId),
+                'activity' => ScheduleActivity::railPayload($user, RealtimeSalt::of($request), $realtimeRoleId),
                 'schedules' => ScheduleRealtime::scheduleOptions($user),
                 'selected' => $realtimeRoleId ? UrlUtils::encodeId($realtimeRoleId) : null,
                 // manageableRoles() leaves out a schedule whose plan has no team, so a team

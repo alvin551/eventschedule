@@ -28,7 +28,7 @@ return [
     |
     */
 
-    'version_installed' => env('SELF_UPDATER_VERSION_INSTALLED', 'v1.0.155-1'),
+    'version_installed' => env('SELF_UPDATER_VERSION_INSTALLED', 'v1.0.162-1'),
 
     /*
     | Whether the scheduler finishes an update the updater left undone (its migrations and cache
@@ -38,6 +38,12 @@ return [
     | here on purpose: a config cached before this key existed reads it as null too.
     */
     'finish_updates' => env('SELF_UPDATER_FINISH_UPDATES'),
+
+    /*
+    | Set by the published Docker image (eventschedule/dockerfiles, image/): such an install is
+    | updated by pulling the newer image, where one built from the source is built again.
+    */
+    'published_image' => env('SELF_UPDATER_PUBLISHED_IMAGE', false),
 
     'repository_types' => [
         'github' => [

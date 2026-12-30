@@ -13,7 +13,6 @@ use App\Http\Requests\EventParseRequest;
 use App\Models\Group;
 use App\Models\Role;
 use App\Models\User;
-use App\Services\Accounts\GuestAccountService;
 use App\Services\Ai\EventParser;
 use App\Services\Analytics\RequestFormFunnel;
 use App\Services\Imports\ImportOptions;
@@ -23,6 +22,8 @@ use App\Services\Schedules\ScheduleAccess;
 use App\Services\Schedules\ScheduleCustomFields;
 use App\Services\Schedules\ScheduleLimits;
 use App\Services\Ticketing\ElsewherePrice;
+use App\Support\GuestAccountDoor;
+use App\Support\GuestVisits;
 use App\Utils\HoneypotUtils;
 use App\Utils\MoneyUtils;
 use App\Utils\UrlUtils;
@@ -137,7 +138,7 @@ class EventSubmissionController extends Controller
 
         $currencies = json_decode(file_get_contents(base_path('storage/currencies.json')));
 
-        RequestFormFunnel::count('guest_submit_views', 'guest_submit_view', $request);
+        RequestFormFunnel::count('guest_submit_views', 'guest_submit_view', GuestVisits::of($request));
 
         return view('event.guest-submit', ['role' => $role, 'isGuest' => true, 'requireAccount' => true, 'venues' => [], 'currencies' => $currencies, 'defaultCurrency' => MoneyUtils::getCurrencyForCountry($role->country_code)]);
     }
@@ -300,7 +301,7 @@ class EventSubmissionController extends Controller
                 $request->validate(['terms' => ['accepted']], [], ['terms' => __('messages.terms_of_service')]);
             }
 
-            app(GuestAccountService::class)->createAtOnce($request);
+            GuestAccountDoor::makeAtOnce($request);
         }
 
         $filed = app(SubmitEventRequest::class)->handle($this->eventRequestInput($request, $role, $request->user()));
@@ -488,11 +489,11 @@ class EventSubmissionController extends Controller
         $user = auth()->user();
 
         if (! $user) {
-            // The account step lives in GuestAccountService, which the vendor map's link shares.
+            // GuestAccountService makes the account, as it does for the vendor map's link.
             if ($request->input('account_mode') === 'login') {
-                $user = app(GuestAccountService::class)->loginWithPassword($request);
+                $user = GuestAccountDoor::signIn($request);
             } else {
-                $user = app(GuestAccountService::class)->createWithCode($request, $role, 'request');
+                $user = GuestAccountDoor::makeWithCode($request, $role, 'request');
             }
         }
 
@@ -508,7 +509,7 @@ class EventSubmissionController extends Controller
 
         session()->forget(['pending_request', 'pending_request_allow_guest', 'pending_request_form']);
 
-        RequestFormFunnel::count('guest_submit_submissions', 'guest_submit_submission', $request);
+        RequestFormFunnel::count('guest_submit_submissions', 'guest_submit_submission', GuestVisits::of($request, document: true));
 
         return response()->json([
             'success' => true,

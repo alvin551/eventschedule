@@ -105,7 +105,7 @@ class TicketTest extends DuskTestCase
             ");
 
             // Add second ticket type
-            $browser->script('window.vueApp.addTicket();');
+            $browser->script('window.vueApp.$refs.ticketTypes.addTicket();');
             $browser->pause(500);
 
             // Configure ticket 1: VIP ($25, qty 20, description, string custom field)
@@ -139,7 +139,7 @@ class TicketTest extends DuskTestCase
             // Switch to Promo Codes tab and add a 100% promo code
             $browser->script("window.vueApp.activeTicketTab = 'promo_codes';");
             $browser->pause(300);
-            $browser->script('window.vueApp.addPromoCode();');
+            $browser->script('window.vueApp.$refs.promoCodesEditor.addPromoCode();');
             $browser->pause(300);
 
             // Configure promo code: FREEPASS, 100% off, active

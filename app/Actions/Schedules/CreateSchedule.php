@@ -2,14 +2,16 @@
 
 namespace App\Actions\Schedules;
 
-use App\Models\Group;
+use App\Models\GuestPageSetting;
 use App\Models\Role;
 use App\Queries\Schedules\ListingTargets;
 use App\Services\Admin\AuditService;
-use App\Services\Ai\Translator;
 use App\Services\Dashboard\SetupGuide;
+use App\Services\Events\FlyerPage;
 use App\Services\GuestPages\Aurora;
+use App\Services\GuestPages\PageDesign;
 use App\Services\Outbound\SafeFetch;
+use App\Services\Plans\GrantedNewSchedules;
 use App\Services\Schedules\ScheduleCalendarSync;
 use App\Services\Schedules\ScheduleFormFields;
 use App\Services\Schedules\ScheduleSaveGuard;
@@ -37,6 +39,8 @@ use Illuminate\Support\Str;
  */
 final class CreateSchedule
 {
+    public function __construct(private readonly SaveSubSchedules $subSchedules) {}
+
     public function handle(CreateScheduleInput $input): Role|CreateScheduleRefused
     {
         $request = $input->form;
@@ -67,7 +71,7 @@ final class CreateSchedule
 
         $this->finishOnboarding($input, $role, $firstSchedule);
         $this->connectCalendars($input, $role);
-        $this->saveGroups($request, $role);
+        $this->subSchedules->handle($role, (array) $request->input('groups', []), false);
 
         if (! $user->default_role_id) {
             $user->default_role_id = $role->id;
@@ -83,10 +87,17 @@ final class CreateSchedule
         // The first-schedule form posts a random palette and arrangement as hidden fields
         // (role/partials/create-form); the full form posts what its Background row shows.
         if ($request->boolean('aurora_submitted')) {
-            Aurora::saveFromRequest($role, $request);
+            Aurora::saveFromForm($role, $request);
         } elseif ($input->auroraStart) {
             Aurora::saveSettings($role, $input->auroraStart['palette'], null, $input->auroraStart['seed'], true);
         }
+
+        // The page's design, beside the schedule too (guest_page_settings): the first-schedule form
+        // carries the one its owner was shown on the homepage. The default is not written: it is
+        // what a schedule with no row has.
+        GuestPageSetting::store($role, array_diff_assoc(array_filter([
+            'page_design' => PageDesign::exists($request->input('page_design')) ? $request->input('page_design') : null,
+        ]), GuestPageSetting::DEFAULTS));
 
         if (! $role->email_verified_at) {
             $role->sendEmailVerificationNotification();
@@ -138,7 +149,7 @@ final class CreateSchedule
         // second schedule that happened to share the name would inherit the address.
         $claimed = $input->signupScheduleName ?? ($input->onboarding && $firstSchedule ? $user->pending_schedule_name : null);
         if (is_string($claimed)
-            && Str::slug((string) $request->name) === $claimed
+            && in_array($claimed, [Str::slug((string) $request->name), FlyerPage::slugOf((string) $request->name)], true)
             && Subdomains::isCleanSubdomain($claimed)
             && ! Role::where('subdomain', $claimed)->exists()) {
             $role->subdomain = $claimed;
@@ -200,6 +211,9 @@ final class CreateSchedule
             $role->plan_expires = '2099-01-01';
         }
 
+        // An account a platform admin gave free new schedules: this one starts on that plan.
+        GrantedNewSchedules::applyTo($role, $user);
+
         return $role;
     }
 
@@ -245,57 +259,6 @@ final class CreateSchedule
         $microsoftCalendarId = $request->input('microsoft_calendar_id');
         if ($microsoftSyncDirection || $microsoftCalendarId) {
             ScheduleCalendarSync::handleMicrosoftSyncAndCalendarChanges($role, $microsoftSyncDirection, null, $microsoftCalendarId, null);
-        }
-    }
-
-    /** The sub-schedules the page listed, their English names translated where the schedule is not in English. */
-    private function saveGroups(ScheduleForm $request, Role $role): void
-    {
-        // Save groups
-        if ($request->has('groups')) {
-            $groupsData = $request->input('groups', []);
-            $groupNames = [];
-
-            // Collect all group names for translation if needed
-            foreach ($groupsData as $groupData) {
-                if (! empty($groupData['name'])) {
-                    $groupNames[] = $groupData['name'];
-                }
-            }
-
-            // Translate names if role is not in English
-            $translations = [];
-            if (! empty($groupNames) && $role->language_code !== $role->translation_language_code) {
-                try {
-                    $translations = Translator::translateGroupNames($groupNames, $role->language_code, $role->translation_language_code);
-                } catch (\Exception $e) {
-                    \Log::error('Failed to translate group names: '.$e->getMessage());
-                    // Continue without translations if API fails
-                }
-            }
-
-            // Create groups with translations
-            foreach ($groupsData as $groupData) {
-                if (! empty($groupData['name'])) {
-                    $groupCreateData = ['name' => $groupData['name']];
-
-                    // Preserve manually entered English name or add automatic translation
-                    if (isset($groupData['name_en'])) {
-                        $groupCreateData['name_en'] = $groupData['name_en'];
-                    } elseif (isset($translations[$groupData['name']])) {
-                        $groupCreateData['name_en'] = $translations[$groupData['name']];
-                    }
-
-                    // Prefers the English name, then the original, then romanizes - never "".
-                    $groupCreateData['slug'] = Group::cleanSlug(
-                        $role->id,
-                        $groupData['name'],
-                        $groupCreateData['name_en'] ?? null
-                    );
-
-                    $role->groups()->create($groupCreateData);
-                }
-            }
         }
     }
 

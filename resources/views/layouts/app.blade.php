@@ -9,10 +9,12 @@
     
     @if ($icon)
     <link rel="icon" href="{{ $icon }}">
-    <link rel="apple-touch-icon" href="{{ $icon }}">
     @else
     <link rel="icon" type="image/png" href="{{ asset('images/favicon.png') }}" sizes="32x32">
     <link rel="icon" type="image/png" href="{{ asset('images/favicon-96.png') }}" sizes="96x96">
+    @endif
+    @if ($touchIcon ?: $icon)
+    <link rel="apple-touch-icon" href="{{ $touchIcon ?: $icon }}">
     @endif
     {{-- <link rel="manifest"> and <meta name="theme-color"> are deliberately NOT here. They name
          and colour the site as an app, and this layout is the shell for the guest portal as well
@@ -1014,6 +1016,8 @@
             'event' => $realtimeEvent,
         ])
     @endif
+
+    @include('partials.guest-view')
 
     {{-- Global operator-configured footer code (guest pages only); rendered here,
          after $slot and outside Vue's #app mount, so injected <script> tags run. --}}

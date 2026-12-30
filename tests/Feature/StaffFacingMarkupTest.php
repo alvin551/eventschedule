@@ -57,14 +57,18 @@ class StaffFacingMarkupTest extends TestCase
         // inside a single-quoted string that Blade's escaping cannot close safely. The form's
         // script is a module since F2a (docs/REFACTOR_PLAN.md): the page's data island prints the
         // values, and the script reads them from there.
-        $module = file_get_contents(resource_path('js/pages/role-edit.js'));
-        $keys = ['background' => 'scriptBackground', 'background_colors' => 'scriptBackgroundColors', 'font_family' => 'scriptFontFamily', 'language_code' => 'scriptLanguageCode'];
+        $module = file_get_contents(resource_path('js/pages/role-edit.js')).file_get_contents(resource_path('js/pages/role-edit/style.js'));
+        $keys = ['background' => 'background', 'background_colors' => 'backgroundColors', 'font_family' => 'fontFamily'];
         foreach ($keys as $id => $key) {
-            $this->assertStringContainsString("esSetVal(document.getElementById('".$id."'), RoleEditConfig.".$key.');', $module, $id);
-            $this->assertStringContainsString('get '.$key.'() { return "', $html, $id);
+            $this->assertStringContainsString("esSetVal(document.getElementById('".$id."'), setup.".$key.');', $module, $id);
+            $this->assertMatchesRegularExpression('/^\s*styleSetup: \{.*"'.$key.'":"/m', $html, $id);
+        }
+        $this->assertStringContainsString("esSetVal(document.getElementById('language_code'), RoleEditConfig.scriptLanguageCode);", $module);
+        $this->assertStringContainsString('get scriptLanguageCode() { return "', $html);
+        foreach ([...array_keys($keys), 'language_code'] as $id) {
             $this->assertStringNotContainsString("esSetVal(document.getElementById('".$id."'), '", $html.$module, $id);
         }
-        $this->assertStringContainsString('var storedBgColors = RoleEditConfig.scriptBackgroundColors;', $module);
+        $this->assertStringContainsString('var storedBgColors = setup.backgroundColors;', $module);
         $this->assertStringNotContainsString("var storedBgColors = '", $html.$module);
         // The custom domain editor is plain script now: its tag carries no expression at all, and
         // the saved address reaches the page as escaped text and attribute values only.
@@ -76,8 +80,8 @@ class StaffFacingMarkupTest extends TestCase
 
     public function test_the_import_dialog_and_the_seating_report_escape_what_they_are_given(): void
     {
-        // The import dialog is drawn by the form's script, a module since F2a (docs/REFACTOR_PLAN.md).
-        $page = file_get_contents(resource_path('views/role/edit.blade.php')).file_get_contents(resource_path('js/pages/role-edit.js'));
+        // The import dialog is drawn by the form's import lists module (F2b step 8, docs/REFACTOR_PLAN.md).
+        $page = file_get_contents(resource_path('views/role/edit.blade.php')).file_get_contents(resource_path('js/pages/role-edit/import-lists.js'));
         $this->assertStringNotContainsString('whitespace-pre-wrap">${output}</pre>', $page);
         $this->assertStringContainsString('${escapeHtml(output)}', $page);
 

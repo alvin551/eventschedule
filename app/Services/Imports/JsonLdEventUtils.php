@@ -2,6 +2,7 @@
 
 namespace App\Services\Imports;
 
+use App\Services\Ticketing\ElsewhereSaleState;
 use App\Utils\MarkdownUtils;
 use Carbon\CarbonImmutable;
 
@@ -364,6 +365,8 @@ class JsonLdEventUtils
             'registration_url' => $registration,
             'ticket_price' => $offer['price'],
             'ticket_price_max' => $offer['price_max'],
+            'ticket_price_from' => $offer['price_from'] ? 'yes' : '',
+            'ticket_status' => $offer['status'],
             'ticket_currency' => $offer['currency'],
             'category_name' => $category,
             'image_url' => self::absolute(self::image($node['image'] ?? null), $pageUrl) ?: null,
@@ -472,13 +475,15 @@ class JsonLdEventUtils
 
     /**
      * The first priced offer, and the top of its range where it is an AggregateOffer with a
-     * highPrice above its price (the event form's "60 - 80" under Tickets elsewhere).
+     * highPrice above its price (the event form's "60 - 80" under Tickets elsewhere), or a
+     * starting price where it gives a lowPrice and no highPrice, and the ticket status the offers say together.
      *
-     * @return array{url: string, price: string, price_max: string, currency: string}
+     * @return array{url: string, price: string, price_max: string, price_from: bool, currency: string, status: string}
      */
     private static function offer(mixed $offers): array
     {
-        $result = ['url' => '', 'price' => '', 'price_max' => '', 'currency' => ''];
+        $result = ['url' => '', 'price' => '', 'price_max' => '', 'price_from' => false, 'currency' => '', 'status' => ''];
+        $states = [];
 
         foreach (self::listOf($offers) as $offer) {
             if (! is_array($offer)) {
@@ -487,16 +492,48 @@ class JsonLdEventUtils
 
             $result['url'] = $result['url'] ?: self::text($offer['url'] ?? '');
 
+            // Each offer's own ticket status (ElsewhereSaleState): SoldOut is sold out, and
+            // PreOrder, PreSale or sales opening later (validFrom ahead) is not on sale yet;
+            // anything else (InStock, or nothing said) is on sale.
+            $states[] = ElsewhereSaleState::fromSource(self::text($offer['availability'] ?? ''))
+                ?? (self::opensLater(self::text($offer['validFrom'] ?? '')) ? ElsewhereSaleState::NOT_STARTED : ElsewhereSaleState::ON_SALE);
+
             $price = self::text($offer['price'] ?? $offer['lowPrice'] ?? '');
             if ($result['price'] === '' && is_numeric($price) && (float) $price > 0) {
                 $result['price'] = $price;
                 $result['currency'] = self::text($offer['priceCurrency'] ?? '');
                 $high = self::text($offer['highPrice'] ?? '');
                 $result['price_max'] = is_numeric($high) && (float) $high > (float) $price ? $high : '';
+                // A lowPrice with no highPrice is a starting price ("From 60", the form's
+                // "Starting price"); a highPrice equal to it is one price.
+                $result['price_from'] = ! isset($offer['price']) && isset($offer['lowPrice']) && $high === '';
             }
         }
 
+        // The event's status is what its offers say together: one tier sold out, or one that opens
+        // on the day, says nothing while another is on sale. Sold out only when every offer is;
+        // not on sale yet when none is on sale and one opens later.
+        if ($states && ! in_array(ElsewhereSaleState::ON_SALE, $states, true)) {
+            $result['status'] = in_array(ElsewhereSaleState::NOT_STARTED, $states, true)
+                ? ElsewhereSaleState::NOT_STARTED
+                : ElsewhereSaleState::SOLD_OUT;
+        }
+
         return $result;
+    }
+
+    /** Whether an offer's validFrom is still ahead: its sales open later. */
+    private static function opensLater(string $validFrom): bool
+    {
+        if ($validFrom === '') {
+            return false;
+        }
+
+        try {
+            return CarbonImmutable::parse($validFrom)->isFuture();
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     private static function image(mixed $image): string

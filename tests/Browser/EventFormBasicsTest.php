@@ -238,6 +238,174 @@ class EventFormBasicsTest extends DuskTestCase
         });
     }
 
+    /** A new venue's address fields, with every POST to /validate_address held until window.__answer(status, body). */
+    private function openAddress(Browser $browser): void
+    {
+        $this->openForm($browser);
+        $this->chooseNewVenue($browser);
+        $browser->pause(300)->script('
+            window._skipUnsavedWarning = true;
+            var real = window.fetch;
+            window.fetch = function (url) {
+                if (! /\/validate_address$/.test(String(url))) { return real.apply(this, arguments); }
+                return new Promise(function (resolve) {
+                    window.__answer = function (status, body) { resolve(new Response(JSON.stringify(body), { status: status, headers: { "Content-Type": "application/json" } })); };
+                });
+            };
+        ');
+    }
+
+    private function answerValidate(Browser $browser, int $status, array $body): string
+    {
+        $browser->script('window.onValidateClick(); window.__answer('.$status.', '.json_encode($body).');');
+        $browser->pause(150);
+
+        return $browser->script('return document.getElementById("address_response").textContent;')[0];
+    }
+
+    private function typeVenue(Browser $browser, array $values): void
+    {
+        foreach ($values as $id => $value) {
+            $browser->script('var f = document.getElementById("venue_'.$id.'"); f.value = '.json_encode($value).'; f.dispatchEvent(new Event("input", { bubbles: true }));');
+        }
+        $browser->pause(100);
+    }
+
+    /** The server answers 400 to an address nobody can find and to one with nothing in it but its country. */
+    public function test_a_venues_address_nobody_knows_is_said_to_be_that(): void
+    {
+        $this->browse(function (Browser $browser) {
+            $this->openAddress($browser);
+            $this->assertSame(__('messages.please_enter_address'), $this->answerValidate($browser, 400, ['error' => 'No address provided']));
+
+            // Any one part is an address to look for.
+            foreach (['address1', 'city', 'state', 'postal_code'] as $part) {
+                $this->typeVenue($browser, array_replace(['address1' => '', 'city' => '', 'state' => '', 'postal_code' => ''], [$part => 'Nowhere']));
+                $this->assertSame(__('messages.address_not_found'), $this->answerValidate($browser, 400, ['error' => 'Address validation failed']), $part);
+            }
+            // Every other refusal is not about what was typed.
+            foreach ([419, 429, 500] as $status) {
+                $this->assertStringStartsWith(__('messages.an_error_occurred'), $this->answerValidate($browser, $status, ['message' => 'x']), (string) $status);
+            }
+        });
+    }
+
+    /** The country is a part of the address that was found: a street in London was kept in the United States. */
+    public function test_an_accepted_address_brings_its_country(): void
+    {
+        Role::where('subdomain', 'basicstalent')->firstOrFail()->forceFill(['country_code' => 'us'])->save();
+        $this->browse(function (Browser $browser) {
+            $this->openAddress($browser);
+            $this->typeVenue($browser, ['address1' => '10 downing', 'city' => 'london']);
+            $found = ['address1' => '10 Downing Street', 'city' => 'London', 'state' => 'England', 'postal_code' => 'SW1A 2AA', 'formatted_address' => 'London'];
+            $country = function () use ($browser) {
+                $browser->script('window.acceptAddress({ preventDefault: function () {} });');
+                $browser->pause(200);
+
+                // The picker, Vue's own value, and every field of that name the form posts.
+                return $browser->script('return [window.getCountryInput("venue_country_code").getSelectedCountryData().iso2, window.vueApp.venueCountryCode]
+                    .concat(new FormData(document.getElementById("edit-form")).getAll("venue_country_code"));')[0];
+            };
+
+            // An answer that names none, or one the picker does not know, leaves the one chosen.
+            foreach (['', 'ZZ'] as $none) {
+                $this->answerValidate($browser, 200, ['data' => $found + ['country' => $none]]);
+                $left = $country();
+                $this->assertSame(['us', 'us'], [$left[0], end($left)], $none.': shown, and the one PHP reads of the two posted');
+            }
+            $this->answerValidate($browser, 200, ['data' => $found + ['country' => 'GB']]);
+            $this->assertSame(['gb', 'gb', 'gb', 'gb'], $country());
+            $this->assertSame('10 Downing Street', $browser->script('return window.vueApp.venueAddress1;')[0]);
+        });
+    }
+
+    /** What the country picker shows (none while it is folded away), and the country the form posts: PHP reads the last of the name. */
+    private function venueCountry(Browser $browser): array
+    {
+        return $browser->script('
+            var tel = document.getElementById("venue_country_code_tel"), box = tel && tel.closest(".iti--country-only");
+            return [box && box.offsetParent !== null ? window.getCountryInput("venue_country_code").getSelectedCountryData().iso2 : null,
+                new FormData(document.getElementById("edit-form")).getAll("venue_country_code").pop()];
+        ')[0];
+    }
+
+    /**
+     * The picker cannot show "no country": it said United States for a new venue, and none was saved. What is shown
+     * is what is posted, once it is shown; until then nobody has said a country, and none is made up.
+     */
+    public function test_a_new_venues_country_is_the_one_the_picker_shows(): void
+    {
+        $this->browse(function (Browser $browser) {
+            foreach (['de', ''] as $own) {
+                // With a saved venue to choose from, and with none: the form opens on "a new one" by itself.
+                foreach ([false, true] as $alone) {
+                    Role::where('subdomain', 'basicstalent')->update(['country_code' => $own ?: null]);
+                    Role::where('subdomain', 'basicsvenue')->update(['is_deleted' => $alone]);
+                    $browser->script('window._skipUnsavedWarning = true;');
+                    $this->openForm($browser);
+                    $this->chooseNewVenue($browser);
+                    $browser->pause(300);
+                    $case = ($own ?: 'none').($alone ? ', no saved venue' : '');
+                    $this->assertSame([null, $own], $this->venueCountry($browser), $case.': folded away');
+
+                    $browser->script('window._skipUnsavedWarning = true; window.vueApp.openVenueMore();');
+                    $browser->pause(300);
+                    $shown = $own ?: 'us';
+                    $this->assertSame([$shown, $shown], $this->venueCountry($browser), $case.': shown');
+
+                    // Another one picked is kept, and folding the place away and back brings no other.
+                    $browser->script('window.getCountryInput("venue_country_code").setCountry("fr");');
+                    $browser->pause(100);
+                    $this->assertSame(['fr', 'fr'], $this->venueCountry($browser), $case.': picked');
+                    $browser->script('window.vueApp.isInPerson = false;');
+                    $browser->pause(200)->script('window.vueApp.isInPerson = true;');
+                    $browser->pause(300);
+                    $this->assertSame(['fr', 'fr'], $this->venueCountry($browser), $case.': back in person');
+                }
+            }
+        });
+    }
+
+    /** A saved venue shows its own country, or the schedule's, which is posted for it; with neither it is not given one by looking at its details. */
+    public function test_a_saved_venues_country_is_its_own_or_the_schedules(): void
+    {
+        $this->browse(function (Browser $browser) {
+            foreach ([['', null, ['us', '']], ['', 'gb', ['gb', 'gb']], ['de', null, ['de', 'de']], ['de', 'gb', ['gb', 'gb']]] as [$own, $its, $expected]) {
+                Role::where('subdomain', 'basicstalent')->update(['country_code' => $own ?: null]);
+                Role::where('subdomain', 'basicsvenue')->update(['country_code' => $its, 'user_id' => null]);
+                $browser->script('window._skipUnsavedWarning = true;');
+                $this->openForm($browser);
+                $browser->script('window._skipUnsavedWarning = true; window.vueApp.isInPerson = true; window.vueApp.selectedVenue = Object.values(window.vueApp.venues)[0];');
+                $browser->pause(300)->script('window.vueApp.editSelectedVenue();');
+                $browser->pause(300);
+                $this->assertSame($expected, $this->venueCountry($browser), $own.' '.$its);
+                $browser->script('window.vueApp.isInPerson = false;');
+                $browser->pause(200)->script('window.vueApp.isInPerson = true;');
+                $browser->pause(300);
+                $this->assertSame($expected, $this->venueCountry($browser), $own.' '.$its.': back in person');
+            }
+        });
+    }
+
+    /** With no country picker and nothing typed there is nothing to open, which is said where Validate answers. */
+    public function test_view_map_with_nothing_to_open_says_so_in_the_page(): void
+    {
+        $this->browse(function (Browser $browser) {
+            $this->openAddress($browser);
+            $said = $browser->script('
+                window.__alerts = []; window.alert = function (text) { window.__alerts.push(text); };
+                window.__opened = []; window.open = function (url) { window.__opened.push(url); };
+                document.getElementById("address_response").textContent = "131 West 3rd Street";
+                document.getElementById("accept_button") || document.getElementById("address_response").insertAdjacentHTML("beforebegin", "<button type=button id=accept_button>x</button>");
+                window.getCountryInput = function () { return null; };
+                document.getElementById("view_map_button").click();
+                var line = document.getElementById("address_response");
+                return [line.textContent, line.style.display, document.getElementById("accept_button").style.display, window.__alerts.length, window.__opened.length, document.activeElement.id];
+            ')[0];
+            $this->assertSame([__('messages.please_enter_address'), 'block', 'none', 0, 0, 'venue_address1'], $said);
+        });
+    }
+
     public function test_the_helper_forms_of_an_existing_event_are_outside_the_event_form(): void
     {
         $role = Role::where('subdomain', 'basicstalent')->firstOrFail();

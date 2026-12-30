@@ -3,6 +3,7 @@
 use App\Http\Controllers\ComparisonController;
 use App\Http\Controllers\DiscoveryController;
 use App\Http\Controllers\DocsController;
+use App\Http\Controllers\HomeFlyerController;
 use App\Http\Controllers\LegalController;
 use App\Http\Controllers\MarketingController;
 use App\Http\Controllers\ToolHandoffController;
@@ -30,8 +31,8 @@ if (config('app.is_nexus')) {
         $onTheBaseDomain = ! config('app.is_testing');
 
         Route::get('/', [MarketingController::class, 'index'])->name('marketing.index');
-        Route::view('/features', 'marketing.features')->name('marketing.features');
-        Route::view('/pricing', 'marketing.pricing')->name('marketing.pricing');
+        Route::view('/features', 'marketing.daylight.features')->name('marketing.features');
+        Route::view('/pricing', 'marketing.daylight.pricing')->name('marketing.pricing');
         Route::get('/about', [MarketingController::class, 'about'])->name('marketing.about');
         Route::get('/examples', [MarketingController::class, 'demos'])->name('marketing.demos');
         Route::get('/search', [DiscoveryController::class, 'search'])->name('marketing.search');
@@ -195,7 +196,7 @@ if (config('app.is_nexus')) {
         Route::view('/for-live-qa-sessions', 'marketing.for-live-qa-sessions')->name('marketing.for_live_qa_sessions');
         Route::get('/for-watch-parties', fn () => redirect()->route('marketing.for_bars', [], 301));
         Route::view('/for-ai-agents', 'marketing.for-ai-agents')->name('marketing.for_ai_agents');
-        Route::view('/use-cases', 'marketing.use-cases')->name('marketing.use_cases');
+        Route::view('/use-cases', 'marketing.daylight.usecases')->name('marketing.use_cases');
         Route::get('/compare', [ComparisonController::class, 'index'])->name('marketing.compare');
         Route::view('/ticket-fee-calculator', 'marketing.ticket-fee-calculator')->name('marketing.ticket_fee_calculator');
         Route::view('/event-agenda-maker', 'marketing.event-agenda-maker')->name('marketing.event_agenda_maker');
@@ -216,6 +217,10 @@ if (config('app.is_nexus')) {
         Route::post('/event-flyer-maker/publish', [ToolHandoffController::class, 'publishFlyer'])
             ->name('flyer_maker.publish')
             ->withoutMiddleware(ValidateCsrfToken::class);
+        // "Drop your flyer here" on the homepage (HomeFlyerController), on the same terms: reading one
+        // keeps nothing, and keeping one is the button that makes the page real.
+        Route::post('/flyer/read', [HomeFlyerController::class, 'read'])->name('home_flyer.read')->withoutMiddleware(ValidateCsrfToken::class);
+        Route::post('/flyer/keep', [HomeFlyerController::class, 'keep'])->name('home_flyer.keep')->withoutMiddleware(ValidateCsrfToken::class);
         // A comparison or replacement page with no click in 26 weeks is a 301 to its hub, /compare
         // or /replace, which still sets that competitor or tool beside the app (2026-12-10).
         Route::get('/eventbrite-alternative', [ComparisonController::class, 'competitor'])->defaults('competitor', 'eventbrite')->name('marketing.compare_eventbrite');
@@ -294,7 +299,7 @@ if (config('app.is_nexus')) {
         Route::get('/saas', [MarketingController::class, 'saas'])->name('marketing.saas');
         // No search index handed to the page: the search box fetches the cached
         // /docs/search-index.json instead of having 364 rows inlined.
-        Route::view('/docs', 'marketing.docs.index')->name('marketing.docs');
+        Route::view('/docs', 'marketing.daylight.docs')->name('marketing.docs');
         // Fetched lazily by the docs search on first focus. Kept under /docs/ so the
         // {subdomain} negative lookaheads already exclude it.
         Route::get('/docs/search-index.json', [DocsController::class, 'searchIndex'])->name('marketing.docs.search_index');

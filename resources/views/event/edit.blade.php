@@ -18,7 +18,7 @@
   // The setup guide (App\Services\Dashboard\SetupGuide) is docked beside this form for someone on their way to
   // a first live event. For them the line under the save button says what saving does, in place
   // of the general note that events are public.
-  $setupGuidePromise = $isFirstEventRun && \App\Services\Dashboard\SetupGuide::surface() === 'dock';
+  $setupGuidePromise = $isFirstEventRun && \App\Support\CurrentSetupGuide::of(request())->surface() === 'dock';
 
   // Every tab after Tickets folds behind "More options" on a first event: seven tabs is a lot to
   // face before anything is saved, and none of those is needed to publish. Vue shows them again on
@@ -464,23 +464,13 @@
 @endif
 
 @php
-  // The gateway registry, consulted three ways on the Payment tab: which gateways this owner has
-  // actually connected (drives the setup nudge), which of those can take this event's currency
-  // (drives the dropdown), and what each one supports (drives the Vue gates further down).
-  $paymentGateways = payment_gateways();
-  $connectedGateways = $paymentGateways->connectedFor($user);
-  $selectableGateways = $paymentGateways->availableFor($user, $event->ticket_currency_code);
+  // The Payment row's reckoning (which gateways this owner has connected, which of them can take this
+  // event's currency, what the row says when none can) is TicketPaymentEditor's. The band above the
+  // ticket types reads its warning, and the presets its gateways.
+  $ticketPayment = new \App\View\Events\TicketPaymentEditor($event, $user, $role, $errors, $currencies, (bool) ($currencyLocked ?? false), (int) ($interestCount ?? 0));
+  $selectableGateways = $ticketPayment->selectableGateways;
+  $paymentRowWarning = $ticketPayment->paymentRowWarning;
 
-  // Connected is not the same question as usable HERE. connectedFor() is currency-blind, so an owner
-  // whose only gateway cannot settle this event's currency - Payfast is rand-only, and a selfhost
-  // install can supply it to everyone from .env - passes the "has connected something" test while the
-  // dropdown offers nothing but cash. Without this they would be shown a healthy-looking form and
-  // publish a paid event that can only be settled by hand.
-  $onlineGateways = array_diff_key($selectableGateways, ['cash' => true]);
-
-  // What the Tickets tab's Payment row says when a price has nowhere to go: the same two questions,
-  // in the same order, as the Payment pane it opens. "Connect Stripe" is wrong advice for an owner
-  // who IS connected to something that cannot take this currency, so it is never sent to one.
   // Every tab's column: 48rem, and the narrow one on a new event (the setup guide stands beside a first).
   $tabCol = $stackedForm ? 'max-w-xl' : 'event-tickets-wide';
   // Visibility as the form last had it. After a save the server refused, that is what was CHOSEN,
@@ -528,9 +518,10 @@
   if ($ticketPanelPosted) {
       $postedNow = (array) session()->getOldInput();
       $choiceCameBack = old('tickets_enabled') ? 'tickets' : (old('rsvp_enabled') ? 'rsvp' : 'external');
-      $elsewhereFields = ['registration_url', 'ticket_price', 'ticket_price_max', 'coupon_code', 'coupon_discount_type', 'coupon_discount'];
+      $elsewhereFields = ['registration_url', 'ticket_price', 'ticket_price_max', 'ticket_price_from', 'external_sale_state', 'coupon_code', 'coupon_discount_type', 'coupon_discount'];
       $typedKinds = [
-          'rsvp_limit' => 'number', 'registration_url' => 'text', 'ticket_price' => 'number', 'ticket_price_max' => 'number',
+          'rsvp_limit' => 'number', 'registration_url' => 'text', 'ticket_price' => 'number', 'ticket_price_max' => 'number', 'ticket_price_from' => 'switch',
+          'external_sale_state' => 'text',
           'coupon_code' => 'text', 'coupon_discount_type' => 'choice', 'coupon_discount' => 'number',
           'ticket_currency_code' => 'choice', 'payment_method' => 'choice', 'payment_instructions' => 'text',
           'total_tickets_mode' => 'choice', 'seating_plan_id' => 'text',
@@ -573,6 +564,10 @@
   $externalChosenNow = $canSeeTicketData
       && (filled($ticketFieldNow('registration_url')) || filled($ticketFieldNow('ticket_price')) || filled($ticketFieldNow('coupon_code')));
   $showExpireUnpaidNow = $ticketFieldNow('expire_unpaid_tickets') > 0;
+  // The Checkout row's per-order questions, as a refused save sent them (a plan without them
+  // draws no field, so a post that did not carry them keeps what is stored).
+  $typedQuestions = $ticketPanelPosted && is_string(old('custom_fields')) ? json_decode(old('custom_fields'), true) : null;
+  $eventCustomFieldsNow = $canSeeTicketData ? (is_array($typedQuestions) ? $typedQuestions : ($event->custom_fields ?? [])) : [];
   // The "tickets elsewhere" fields as the event holds them, which a half-typed one falls back to
   // when another choice is made (chooseTickets). What is SAVED, so never from the typed fields.
   // Nothing of the ticket setup goes to someone refused the Tickets panel, who has no such fields.
@@ -580,6 +575,8 @@
       'registration_url' => (string) $event->registration_url,
       'ticket_price' => $event->ticket_price,
       'ticket_price_max' => $event->ticket_price_max,
+      'ticket_price_from' => (bool) $event->ticket_price_from,
+      'external_sale_state' => (string) $event->external_sale_state,
       'coupon_code' => (string) $event->coupon_code,
       'coupon_discount' => $event->coupon_discount,
   ] : new \stdClass;
@@ -589,32 +586,24 @@
   foreach (['fan_comments_enabled' => true, 'fan_photos_enabled' => true, 'fan_videos_enabled' => true, 'feedback_enabled' => false] as $engagementField => $engagementDefault) {
       $engagementInherited[$engagementField] = (bool) ($engagementSchedule->$engagementField ?? $engagementDefault);
   }
-  // A save the server refused gives the lists back as they were being edited, not as they are
-  // stored. Each is read only when its own tab was part of that post (its marker field).
-  $selectedMembersNow = $selectedMembers ?? [];
-  if (old('members_submitted')) {
-      $knownMembers = collect($selectedMembers ?? [])->merge($members ?? [])->keyBy('id');
-      $selectedMembersNow = [];
-      foreach ((array) old('members', []) as $postedId => $postedMember) {
-          $knownMember = (array) ($knownMembers->get((string) $postedId) ?? ['id' => (string) $postedId, 'user_id' => null, 'url' => null]);
-          // Only an unclaimed participant's details are editable here; a claimed schedule's are its own.
-          $selectedMembersNow[] = empty($knownMember['user_id']) ? array_merge($knownMember, [
-              'name' => (string) ($postedMember['name'] ?? ($knownMember['name'] ?? '')),
-              'email' => (string) ($postedMember['email'] ?? ''),
-              'phone' => (string) ($postedMember['phone'] ?? ''),
-              'youtube_url' => (string) ($postedMember['youtube_url'] ?? ''),
-          ]) : $knownMember;
-      }
-  }
   // "Add performers to events" is off on the schedule that owns this event (EventFormPage,
   // App\Services\Events\PerformerAdding): the Participants tab is offered only while the event has
   // performers to take off (the schedule itself, an event schedule's own, is not one), and then
   // without the controls that add one. SaveEvent drops any that are posted all the same.
   $addingPerformersOff = $addingPerformersOff ?? false;
+  // The Lineup's rows, or what a refused save sent of them (EventLineup.vue).
+  $lineupEditor = new \App\View\Events\LineupEditor($selectedMembers ?? null, $members ?? null, $participantBookingLinks ?? new \stdClass, $addingPerformersOff);
   $ownMemberKey = \App\Utils\UrlUtils::encodeId($role->id);
   $performersOffered = ! $addingPerformersOff
-      || collect($selectedMembersNow)->contains(fn ($member) => (string) ($member['id'] ?? '') !== $ownMemberKey);
-  $agendaEditor = new \App\View\Events\AgendaEditor($event, $role, $subdomain, $clonedParts ?? []);
+      || collect($lineupEditor->rows())->contains(fn ($member) => (string) ($member['id'] ?? '') !== $ownMemberKey);
+  $agendaEditor = new \App\View\Events\AgendaEditor($event, $role, $subdomain, $refusedPost, $clonedParts ?? []);
+  $ticketExtrasEditor = new \App\View\Events\TicketExtrasEditor($event->exists ? $event->getGuestUrl($subdomain) : '');
+  $ticketRulesEditor = new \App\View\Events\TicketRulesEditor($role, $errors);
+  // The venue's seating plans, read only where the Tickets tab draws its own rows (someone shown the
+  // ticket setup, and not a team member the preset switch binds), as the tab always read them.
+  $ticketSeating = new \App\View\Events\TicketSeatingEditor($event, $role, $subdomain, $viewsEventData && ! $presetLocked);
+  // What the ticket types start from (EventTicketTypes.vue), read where the Tickets tab draws its own rows.
+  $ticketTypes = new \App\View\Events\TicketTypesEditor($role, $viewsEventData && ! $presetLocked, $errors->any());
   // A refused save gives the ticket types, promo codes and add-ons back as they were typed. The
   // choice of "Sell tickets" already came back (old('tickets_enabled')) and these did not: the
   // page showed one blank row, and the next save published it as one free, unlimited ticket.
@@ -640,6 +629,8 @@
           $base = ! empty($typed['id']) && $stored->has((int) $typed['id']) ? $stored->get((int) $typed['id'])->toArray() : [];
           $row = array_merge($base, [
               'id' => $base['id'] ?? null,
+              // The key a promo code names this type by until it is saved.
+              'key' => is_string($typed['key'] ?? null) ? $typed['key'] : null,
               'type' => (string) ($typed['type'] ?? ''),
               'quantity' => $typedOr($typed, 'quantity'),
               'price' => $typedOr($typed, 'price'),
@@ -709,27 +700,6 @@
           ]);
       })->values()->all();
   }
-  $paymentRowWarning = null;
-  if (! $connectedGateways) {
-      $paymentRowWarning = __('messages.connect_stripe_to_get_paid');
-  } elseif (! $onlineGateways && ! ($user->stripe_account_id && ! $user->stripe_completed_at)) {
-      $paymentRowWarning = __('messages.no_payment_method_for_currency', ['currency' => $event->ticket_currency_code]);
-  }
-
-  // The saved method when it is no longer on offer - currency changed after saving, or the gateway
-  // was disconnected. Computed here rather than inside the select because the select itself has to
-  // render for it: with nothing connected the whole block is otherwise hidden, leaving the stale
-  // value invisible AND unchangeable, which is the state this is meant to rescue.
-  $storedGateway = null;
-  if ($event->payment_method && ! array_key_exists($event->payment_method, $selectableGateways)) {
-      $candidate = $paymentGateways->get($event->payment_method);
-      // isSelectableForEvents() keeps this aligned with the in: rule on the form request, which is
-      // built from selectableKeys() - otherwise a future non-selectable driver would render an
-      // option the request then rejects with no field-level message.
-      $storedGateway = ($candidate && $candidate->isSelectableForEvents()) ? $candidate : null;
-  }
-  $gatewayCapabilities = $paymentGateways->capabilityMap();
-
   $use24hr = get_use_24_hour_time($role ?? null);
   // Prefill the time in the SCHEDULE's timezone so the form round-trips with the schedule-anchored
   // capture in SaveEvent. Role::captureTimezone() rather than the expression spelled
@@ -3075,91 +3045,11 @@
                                 @endif
                             </fieldset>
 
-                            <!-- Registration URL (only visible when tickets and RSVP are disabled) -->
-                            {{-- What a switched-off choice holds is still sent, as hidden fields (which the browser does
-                                 not check): a saved link stays saved while tickets are sold here, since the guest page
-                                 falls back on it when the plan cannot sell, and "Not needed" empties them all
-                                 (chooseTickets). --}}
-                            <template v-if="ticketChoice !== 'external'">
-                                <input type="hidden" name="registration_url" :value="event.registration_url || ''">
-                                <input type="hidden" name="ticket_price" :value="event.ticket_price === null || event.ticket_price === undefined ? '' : event.ticket_price">
-                                <input type="hidden" name="ticket_price_max" :value="event.ticket_price_max === null || event.ticket_price_max === undefined ? '' : event.ticket_price_max">
-                                <input type="hidden" name="coupon_code" :value="event.coupon_code || ''">
-                                <input type="hidden" name="coupon_discount_type" :value="event.coupon_discount_type || 'fixed'">
-                                <input type="hidden" name="coupon_discount" :value="event.coupon_discount === null || event.coupon_discount === undefined ? '' : event.coupon_discount">
-                            </template>
-                            <input type="hidden" name="rsvp_limit" v-if="ticketChoice !== 'rsvp'" :value="event.rsvp_limit >= 1 ? event.rsvp_limit : ''">
-                            {{-- The fields of a choice that is not the one chosen are switched off, not just hidden: a
-                                 link typed under "Tickets elsewhere" and left there when "Sell tickets" was pressed
-                                 was still checked by the browser (an invalid one refused the save with nothing on
-                                 screen to show why) and still stored. --}}
-                            <fieldset class="mb-6 event-fieldset" v-show="ticketChoice === 'external'" :disabled="ticketChoice !== 'external'">
-                                <x-input-label for="registration_url" :value="__('messages.registration_url')" />
-                                <x-text-input id="registration_url" name="registration_url" type="url" class="mt-1 block w-full"
-                                    v-model="event.registration_url" />
-                                <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ __('messages.registration_url_help') }}</p>
-                            </fieldset>
-
-                            <!-- External Event Price (only visible when tickets and RSVP are disabled) -->
-                            <fieldset class="mb-6 event-fieldset" v-show="ticketChoice === 'external'" :disabled="ticketChoice !== 'external'">
-                                <x-input-label :value="__('messages.price')" />
-                                <div class="mt-1 flex flex-col sm:flex-row gap-3">
-                                    <select name="ticket_currency_code" v-model="event.ticket_currency_code" data-searchable @disabled($currencyLocked ?? false)
-                                        class="w-full sm:w-28 border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
-                                        @foreach ($currencies as $currency)
-                                        @if ($loop->index == 2)
-                                        <option disabled>──────</option>
-                                        @endif
-                                        <option value="{{ $currency->value }}">{{ $currency->value }}</option>
-                                        @endforeach
-                                    </select>
-                                    {{-- A range is the price and an optional top ("60 - 80": presale and door, or several
-                                         types on the other site). The browser holds the same two rules as the server
-                                         (ElsewherePrice::check()): a top needs a price, and is not below it. --}}
-                                    <div class="flex flex-1 items-center gap-2">
-                                        <x-text-input type="number" name="ticket_price" step="0.01" min="0"
-                                            class="flex-1 min-w-0" v-model="event.ticket_price" :aria-label="__('messages.price')"
-                                            v-bind:required="event.ticket_price_max !== '' && event.ticket_price_max !== null && event.ticket_price_max !== undefined" />
-                                        <span class="text-gray-500 dark:text-gray-400" aria-hidden="true">&ndash;</span>
-                                        <x-text-input id="ticket_price_max" type="number" name="ticket_price_max" step="0.01"
-                                            class="flex-1 min-w-0" v-model="event.ticket_price_max"
-                                            v-bind:min="event.ticket_price !== '' && event.ticket_price !== null && event.ticket_price !== undefined ? event.ticket_price : 0"
-                                            :placeholder="__('messages.ticket_price_max_placeholder')" :aria-label="__('messages.ticket_price_max')" />
-                                    </div>
-                                </div>
-                                <x-input-error class="mt-2" :messages="$errors->get('ticket_price_max')" />
-                                {{-- Locked once the event has taken money (EventFormPage::forOpen()). A disabled select
-                                     posts nothing, so the save keeps the stored currency. --}}
-                                @if (($currencyLocked ?? false) && ! $errors->has('ticket_currency_code'))
-                                <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ __('messages.currency_locked_after_sales') }}</p>
-                                @endif
-                                <x-input-error class="mt-2" :messages="$errors->get('ticket_currency_code')" />
-                                <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ __('messages.external_price_help') }}</p>
-                            </fieldset>
-
-                            <fieldset class="mb-6 event-fieldset" v-show="ticketChoice === 'external'" :disabled="ticketChoice !== 'external'">
-                                <x-input-label for="coupon_code" :value="__('messages.coupon_code')" optional />
-                                <x-text-input id="coupon_code" name="coupon_code" type="text" class="mt-1 block w-full"
-                                    v-model="event.coupon_code" maxlength="255" />
-                                <x-input-error class="mt-2" :messages="$errors->get('coupon_code')" />
-                            </fieldset>
-
-                            <!-- What the coupon is worth (only visible when tickets and RSVP are disabled) -->
-                            <fieldset class="mb-6 event-fieldset" v-show="ticketChoice === 'external'" :disabled="ticketChoice !== 'external'">
-                                <x-input-label for="coupon_discount" :value="__('messages.discount')" optional />
-                                <div class="mt-1 flex flex-col sm:flex-row gap-3">
-                                    <select name="coupon_discount_type" v-model="event.coupon_discount_type"
-                                        class="w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
-                                        <option value="fixed">@{{ event.ticket_currency_code }}</option>
-                                        <option value="percentage">%</option>
-                                    </select>
-                                    <x-text-input id="coupon_discount" type="number" name="coupon_discount" step="0.01" min="0"
-                                        class="flex-1" v-model="event.coupon_discount" />
-                                </div>
-                                <x-input-error class="mt-2" :messages="$errors->get('coupon_discount')" />
-                                <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ __('messages.coupon_discount_help') }}</p>
-                            </fieldset>
-
+                            {{-- What a switched-off choice holds, as hidden fields, and the fields of "Tickets elsewhere":
+                                 EventTicketsElsewhere.vue. The event's fields are the form's (the tiles, the presets and
+                                 the summaries read them). --}}
+                            <event-tickets-elsewhere :event="event" :ticket-choice="ticketChoice" :currencies="ticketPaymentSetup.currencies"
+                                :setup="ticketPaymentSetup.elsewhere" :format-money="formatMoney"></event-tickets-elsewhere>
                             <div v-show="event.tickets_enabled || event.rsvp_enabled">
 
                                 {{-- Paid selling is Pro/Enterprise. Free schedules keep unlimited free
@@ -3293,56 +3183,6 @@
 
                                 <!-- Tickets Tab -->
                                 <div v-show="event.tickets_enabled" data-ticket-pane="tickets">
-                                @php
-                                    // Deliberately distinctive names: these blocks share the VIEW
-                                    // scope, so a plain $plans here would be visible to every
-                                    // block below it.
-                                    // isVenue() as well as the plan gate: only a venue owns a
-                                    // plan, so on any other schedule type this is a query that
-                                    // can only ever come back empty.
-                                    $seatingPlanList = $role->isVenue() && (new \App\Services\Schedules\ScheduleSelling($role))->seatingEnabled()
-                                        ? \App\Models\SeatingPlan::with('sections')
-                                            ->where('role_id', $role->id)->where('is_deleted', false)
-                                            ->orderBy('name')->get()
-                                        : collect();
-                                    // bandCounts: how many seats each band actually holds. The band
-                                    // select was names alone, so the organizer priced blind - and a
-                                    // band no ticket claims is invisible until the box office
-                                    // refuses a sale from it. thumb: which room this is, since four
-                                    // plans in a dropdown are four indistinguishable strings.
-                                    // One grouped count per plan rather than a query PAIR per band.
-                                    // sections is already eager-loaded and the relation excludes
-                                    // deleted ones, so the section ids and the standing capacities
-                                    // both come from memory.
-                                    $seatingPlanOptions = $seatingPlanList->map(function ($p) {
-                                        $byBand = $p->sections->filter(fn ($s) => filled($s->band))->groupBy('band');
-
-                                        $seatsPerSection = $p->seats()
-                                            ->whereIn('seating_section_id', $p->sections->pluck('id'))
-                                            ->toBase()
-                                            ->selectRaw('seating_section_id, count(*) as aggregate')
-                                            ->groupBy('seating_section_id')
-                                            ->pluck('aggregate', 'seating_section_id');
-
-                                        $countFor = function ($sections) use ($seatsPerSection) {
-                                            $seats = $sections->sum(fn ($s) => (int) ($seatsPerSection[$s->id] ?? 0));
-
-                                            // Standing sections hold a capacity, not seats, and the
-                                            // band select shows whichever the room actually uses.
-                                            return $seats ?: (int) $sections->where('kind', 'standing')->sum('capacity');
-                                        };
-
-                                        return [
-                                            'id' => $p->id,
-                                            'name' => $p->name,
-                                            'bands' => $byBand->keys()->values()->all(),
-                                            'bandCounts' => $byBand->map($countFor)->all(),
-                                            'seats' => (int) $seatsPerSection->sum(),
-                                            'thumb' => $p->thumbnail(200),
-                                        ];
-                                    })->values();
-                                @endphp
-
                                 {{-- Seating is the first of the rows under the ticket types (the 2026-11 review): the
                                      Seating plan row below, which opens the plan select for a venue that has plans
                                      and leads to where one is built for a venue that has none. --}}
@@ -3379,448 +3219,12 @@
                                             @endif
                                         </div>
                                     @endif
-                                    <p class="event-ticket-types-head" v-cloak v-show="tickets.length > 1 || ticketCapacityLine">
-                                        <span>{{ __('messages.ticket_types') }} &middot; <span v-text="tickets.length"></span></span>
-                                        <span class="event-ticket-capacity" v-text="ticketCapacityLine"></span>
-                                    </p>
-                                    <div v-for="(ticket, index) in tickets" :key="ticket.uid" class="event-ticket-card" :class="{ 'is-folded': tickets.length > 1 && ! ticketIsOpen(ticket, index), 'is-open': tickets.length > 1 && ticketIsOpen(ticket, index) }" @invalid.capture="openTicketCard(ticket)">
-                                        {{-- 2026-11 redesign: with more than one type, each is a line (its name, price and
-                                             quantity) that opens in place; the first and any new or refused one start open. --}}
-                                        <button v-if="tickets.length > 1" type="button" class="event-ticket-head" @click="toggleTicketCard(ticket, index)" :aria-expanded="ticketIsOpen(ticket, index) ? 'true' : 'false'">
-                                            <span class="event-ticket-head-name"><bdi v-text="ticket.type || {{ \Illuminate\Support\Js::from(__('messages.ticket_type_number', ['number' => '__N__'])) }}.replace('__N__', index + 1)"></bdi></span>
-                                            <span class="event-ticket-head-meta" v-text="ticketHeadMeta(ticket)"></span>
-                                            <span class="event-ticket-head-act" v-text="ticketIsOpen(ticket, index) ? {{ \Illuminate\Support\Js::from(__('messages.close')) }} : {{ \Illuminate\Support\Js::from(__('messages.edit')) }}"></span>
-                                        </button>
-                                        <h4 v-if="tickets.length === 1" class="event-ticket-card-title" v-text="{{ \Illuminate\Support\Js::from(__('messages.ticket_type_number', ['number' => '__N__'])) }}.replace('__N__', index + 1)"></h4>
-                                        <div v-show="tickets.length === 1 || ticketIsOpen(ticket, index)" class="event-ticket-body">
-                                        <input type="hidden" v-bind:name="`tickets[${index}][id]`" v-model="ticket.id">
-                                        {{-- The name, then the price and the quantity, under small labels of their own (the
-                                             2026-11 design): on a new event's narrow column the three share a line. --}}
-                                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 event-ticket-grid">
-                                            <div class="event-ticket-price">
-                                                <label class="event-field-label">{{ __('messages.price') }} (<span v-cloak v-text="event.ticket_currency_code"></span>)</label>
-                                                <x-text-input type="number" step="0.01" v-bind:name="`tickets[${index}][price]`"
-                                                    v-model="ticket.price" class="mt-1 block w-full" placeholder="{{ __('messages.free') }}" />
-                                            </div>
-                                            <div class="event-ticket-quantity">
-                                                <label class="event-field-label">{{ __('messages.quantity') }} @{{ (! isRecurring && ticket.sold && Object.values(JSON.parse(ticket.sold))[0] > 0) ? (' - ' + Object.values(JSON.parse(ticket.sold))[0] + ' ' +soldLabel) : '' }}</label>
-                                                <x-text-input type="number" v-bind:name="`tickets[${index}][quantity]`"
-                                                    v-model="ticket.quantity" class="mt-1 block w-full" placeholder="{{ __('messages.unlimited') }}"
-                                                    v-bind:readonly="!!ticket.seating_band" v-bind:class="{ 'opacity-60': !!ticket.seating_band }" />
-                                                <p v-if="ticket.seating_band" class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ __('messages.seating_quantity_from_plan') }}</p>
-                                            </div>
-                                            <div v-if="seatingBands.length && !ticket.is_pass">
-                                                <x-input-label :value="__('messages.seating_band')" />
-                                                <select v-bind:name="`tickets[${index}][seating_band]`" v-model="ticket.seating_band"
-                                                    class="mt-1 block w-full rounded-md border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] shadow-sm">
-                                                    <option value="">{{ __('messages.seating_band_none') }}</option>
-                                                    <option v-for="band in seatingBands" :key="band" :value="band">@{{ bandOptionLabel(band) }}</option>
-                                                </select>
-                                                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ __('messages.seating_band_ticket_help') }}</p>
-                                            </div>
-                                            {{-- Always shown. It used to appear only once a SECOND row
-                                                 existed, so the field that names the thing a buyer is
-                                                 choosing was invisible on the first ticket anyone made.
-                                                 Still only REQUIRED with more than one row, where an
-                                                 unnamed ticket is genuinely ambiguous. --}}
-                                            <div class="event-ticket-name">
-                                                {{-- Plain label, not <x-input-label :value>: that binding is a
-                                                     BLADE expression. No asterisk (the 2026-11 design): a name left
-                                                     out where it is needed says so under the field. --}}
-                                                <label class="event-field-label">{{ __('messages.name') }}</label>
-                                                <x-text-input type="text" v-bind:name="`tickets[${index}][type]`" v-model="ticket.type"
-                                                    class="mt-1 block w-full" placeholder="{{ __('messages.ticket_type_placeholder') }}"
-                                                    v-bind:required="event.tickets_enabled && tickets.length > 1" v-bind:class="{ 'border-red-500': formSubmitAttempted && tickets.length > 1 && !ticket.type }" />
-                                                <p v-if="formSubmitAttempted && tickets.length > 1 && !ticket.type" class="mt-1 text-xs text-red-600">{{ __('messages.ticket_type_required') }}</p>
-                                            </div>
-                                        </div>
-                                        {{-- The type's description: a plain two-line box right after the price and the
-                                             quantity (the 2026-11 design), where it was a markdown editor under everything
-                                             else. What is stored is still markdown, and the guest page still renders it;
-                                             this posts the same text back. v-show: opened by its chip, or when it has text. --}}
-                                        <div class="event-ticket-desc mt-4" v-show="ticket.description || ticketDescOpen[ticket.uid]">
-                                            <label class="event-field-label" :for="`ticket-desc-${ticket.uid}`">{{ __('messages.description_optional') }}</label>
-                                            <textarea :id="`ticket-desc-${ticket.uid}`" v-bind:name="`tickets[${index}][description]`" v-model="ticket.description" rows="2" dir="auto"
-                                                class="mt-1 block w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm"></textarea>
-                                        </div>
-                                        {{-- What a type can add, as short chips in the design's order. --}}
-                                        <div class="event-ticket-chips mt-3 flex flex-wrap items-center gap-2">
-                                            <button type="button" @click="openTicketDescription(ticket)" v-if="! ticket.description && ! ticketDescOpen[ticket.uid]">
-                                                + {{ __('messages.ticket_chip_description') }}
-                                            </button>
-                                            <button type="button" @click="addTicketVolumeDiscount(index)" v-if="!ticket.volume_discount">
-                                                + {{ __('messages.ticket_chip_discount') }}
-                                            </button>
-                                            <button type="button" @click="addTicketMaxPerOrder(index)" v-if="!ticket.is_pass && (ticket.max_per_order === null || ticket.max_per_order === undefined)">
-                                                + {{ __('messages.ticket_chip_limit') }}
-                                            </button>
-                                            <button type="button" @click="openTicketSalesDates(ticket)" v-if="! ticketShowsSalesDates(ticket)" :data-sales-dates-link="ticket.uid">
-                                                + {{ __('messages.ticket_chip_sales_dates') }}
-                                            </button>
-                                            <button type="button" @click="addTicketCustomField(index)" v-if="getTicketCustomFieldCount(index) < 10">
-                                                + {{ __('messages.ticket_chip_field') }}
-                                            </button>
-                                        </div>
-                                        <div v-if="ticket.volume_discount" class="mt-4">
-                                            <x-input-label :value="__('messages.volume_discount')" />
-                                            <div class="mt-2 p-3 border border-gray-200 dark:border-gray-600 rounded-lg">
-                                                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                                                <div>
-                                                    <x-input-label :value="__('messages.volume_discount_min_quantity')" class="text-xs" />
-                                                    <x-text-input type="number" min="2" step="1" v-model.number="ticket.volume_discount.min_quantity" class="mt-1 block w-full text-sm" />
-                                                </div>
-                                                <div>
-                                                    <x-input-label :value="__('messages.type')" class="text-xs" />
-                                                    <select v-model="ticket.volume_discount.type" class="mt-1 block w-full text-sm border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
-                                                        <option value="percentage">{{ __('messages.percentage') }}</option>
-                                                        <option value="fixed">{{ __('messages.fixed_amount') }}</option>
-                                                    </select>
-                                                </div>
-                                                <div>
-                                                    <x-input-label :value="__('messages.volume_discount_value')" class="text-xs" />
-                                                    <x-text-input type="number" step="0.01" min="0.01" v-bind:max="ticket.volume_discount.type === 'percentage' ? 100 : undefined" v-model.number="ticket.volume_discount.value" class="mt-1 block w-full text-sm" />
-                                                </div>
-                                                </div>
-                                                <div class="mt-2 flex justify-end">
-                                                    <button type="button" @click="removeTicketVolumeDiscount(index)" class="text-red-600 hover:text-red-800 dark:text-red-400 text-sm">
-                                                        {{ __('messages.remove') }}
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        </div>
-                                        {{-- Not on a pass: SaveEvent stores 1 per order for a pass whatever
-                                             is typed (one redeemable unit per sale), and checkout enforces that 1. --}}
-                                        <div v-if="!ticket.is_pass && ticket.max_per_order !== null && ticket.max_per_order !== undefined" class="mt-4">
-                                            <x-input-label :value="__('messages.max_per_order')" />
-                                            <div class="mt-2 p-3 border border-gray-200 dark:border-gray-600 rounded-lg">
-                                                <x-text-input type="number" min="1" step="1" v-model.number="ticket.max_per_order" class="block w-full sm:w-48" />
-                                                <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ __('messages.max_per_order_help') }}</p>
-                                                <div class="mt-2 flex justify-end">
-                                                    <button type="button" @click="removeTicketMaxPerOrder(index)" class="text-red-600 hover:text-red-800 dark:text-red-400 text-sm">
-                                                        {{ __('messages.remove') }}
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        </div>
-                                        {{-- When this type is on sale. Until 2026-10 one switch in the Options row showed
-                                             these on every type, was never saved, and switched off emptied every type's
-                                             dates on the next save without the save bar saying so. Now a type opens its own
-                                             with "+ Add Sales Dates", and Remove empties this type's two. v-show, never
-                                             v-if: the date pickers are set up once per type (addTicket(), and on load), and
-                                             the two hidden fields are always posted, an empty one meaning no date. --}}
-                                        <div class="mt-4" v-show="ticketShowsSalesDates(ticket)">
-                                            <span class="block font-medium text-sm text-gray-700 dark:text-gray-300" :id="`sales-dates-label-${ticket.uid}`">{{ __('messages.sales_dates') }}</span>
-                                            <div class="mt-2 p-3 border border-gray-200 dark:border-gray-600 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-blue)]" role="group" tabindex="-1"
-                                                :aria-labelledby="`sales-dates-label-${ticket.uid}`" :data-sales-dates-box="ticket.uid">
-                                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                                    <div>
-                                                        <x-input-label :value="__('messages.ticket_sales_start_at')" class="text-xs" />
-                                                        <div class="flex flex-wrap items-center gap-2 mt-1">
-                                                            <input type="text"
-                                                            class="datepicker-ticket-sales-start flex-1 min-w-[110px] border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm text-sm"
-                                                            :data-ticket-index="index"
-                                                            :value="ticket.sales_start_at_date"
-                                                            autocomplete="off" />
-                                                            <div class="relative w-28">
-                                                            <input type="text"
-                                                                dir="ltr" class="ticket-sales-start-time-input w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm text-sm"
-                                                                v-typed-text="formatPartTime(ticket.sales_start_at_time)"
-                                                                @focus="initTicketSalesStartTimePickerOnFocus($event, index)"
-                                                                @change="onTicketSalesStartTimeChange(index, $event)"
-                                                                autocomplete="off" placeholder="{{ __('messages.time') }}" />
-                                                            <div class="time-dropdown" :ref="'ticket_sales_start_time_dropdown_' + index"></div>
-                                                        </div>
-                                                        </div>
-                                                    </div>
-                                                    <div>
-                                                        <x-input-label :value="__('messages.ticket_sales_end_at')" class="text-xs" />
-                                                        <div class="flex flex-wrap items-center gap-2 mt-1">
-                                                            <input type="text"
-                                                            class="datepicker-ticket-sales-end flex-1 min-w-[110px] border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm text-sm"
-                                                            :data-ticket-index="index"
-                                                            :value="ticket.sales_end_at_date"
-                                                            autocomplete="off" />
-                                                            <div class="relative w-28">
-                                                            <input type="text"
-                                                                dir="ltr" class="ticket-sales-end-time-input w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm text-sm"
-                                                                v-typed-text="formatPartTime(ticket.sales_end_at_time)"
-                                                                @focus="initTicketSalesEndTimePickerOnFocus($event, index)"
-                                                                @change="onTicketSalesEndTimeChange(index, $event)"
-                                                                autocomplete="off" placeholder="{{ __('messages.time') }}" />
-                                                            <div class="time-dropdown" :ref="'ticket_sales_end_time_dropdown_' + index"></div>
-                                                        </div>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                                <div class="mt-2 flex justify-end">
-                                                    <button type="button" @click="removeTicketSalesDates(ticket, index)" :aria-describedby="`sales-dates-label-${ticket.uid}`" class="text-red-600 hover:text-red-800 dark:text-red-400 text-sm">
-                                                        {{ __('messages.remove') }}
-                                                    </button>
-                                                </div>
-                                            </div>
-                                            <input type="hidden" v-bind:name="`tickets[${index}][sales_start_at]`" :value="ticket.sales_start_at_date && ticket.sales_start_at_time ? ticket.sales_start_at_date + ' ' + ticket.sales_start_at_time + ':00' : (ticket.sales_start_at_date ? ticket.sales_start_at_date + ' 00:00:00' : '')" />
-                                            <input type="hidden" v-bind:name="`tickets[${index}][sales_end_at]`" :value="ticket.sales_end_at_date && ticket.sales_end_at_time ? ticket.sales_end_at_date + ' ' + ticket.sales_end_at_time + ':00' : (ticket.sales_end_at_date ? ticket.sales_end_at_date + ' 23:59:00' : '')" />
-                                        </div>
-                                        <!-- Pass / subscription configuration -->
-                                        {{-- Pro, and locked rather than hidden for the same reason as
-                                             the individual-tickets toggle above: turning it on below
-                                             Pro only to have SaveEvent reset it to the
-                                             stored value reads as the form losing the setting. An
-                                             already-sold pass keeps its switch usable so a lapsed Pro
-                                             schedule can still turn one OFF. --}}
-                                        {{-- The 2026-11 design: one line under a rule, the switch with its name and a Pro
-                                             chip, and Remove type at its end. Not greyed out below Pro: pressing it there
-                                             opens what Pro adds (data-modal-open), where it used to sit disabled with a
-                                             second "See what Pro adds" link under it. --}}
-                                        <div class="event-ticket-pass">
-                                            <div class="event-ticket-pass-line">
-                                            <label class="flex min-w-0 flex-1 items-start gap-3 cursor-pointer">
-                                                <button type="button" role="switch" :aria-checked="ticket.is_pass ? 'true' : 'false'" @click="toggleTicketPass(index)"
-                                                    :data-modal-open="(!isPro && !ticket.is_pass) ? 'upgrade-tickets' : null"
-                                                    :class="['relative inline-flex h-6 w-11 flex-shrink-0 rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--brand-blue)] focus:ring-offset-2 dark:focus:ring-offset-gray-800', ticket.is_pass ? 'bg-[var(--brand-button-bg)]' : 'bg-gray-200 dark:bg-gray-700']">
-                                                    <span :class="['inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform mt-0.5', ticket.is_pass ? 'translate-x-5 rtl:-translate-x-5' : 'translate-x-0.5 rtl:-translate-x-0.5']"></span>
-                                                </button>
-                                                <span class="min-w-0">
-                                                    <span class="flex flex-wrap items-center gap-2 text-sm font-medium text-gray-900 dark:text-gray-100">{{ __('messages.pass_or_subscription') }}<span v-if="!isPro" class="event-pro-chip">{{ __('messages.pro') }}</span></span>
-                                                    <span class="event-pass-help block text-gray-500 dark:text-gray-400">{{ __('messages.subscription_toggle_help') }}</span>
-                                                </span>
-                                            </label>
-                                            <button v-if="tickets.length > 1" type="button" @click="removeTicket(index)" class="event-ticket-remove">
-                                                {{ __('messages.remove_type') }}
-                                            </button>
-                                            </div>
-
-                                            <div v-if="ticket.is_pass" class="mt-3 ms-14 space-y-4">
-                                                <!-- Subscription type -->
-                                                <div>
-                                                    <x-input-label :value="__('messages.subscription_type')" />
-                                                    <select v-model="ticket.pass_usage_type" @change="normalizePassScope(ticket)" class="mt-1 block w-full sm:w-72 text-sm border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
-                                                        <option value="total">{{ __('messages.pass_type_visit_pass') }}</option>
-                                                        <option value="unlimited">{{ __('messages.pass_type_membership') }}</option>
-                                                        <option value="per_event">{{ __('messages.pass_type_festival') }}</option>
-                                                        <option v-if="isRecurring" value="per_occurrence">{{ __('messages.pass_type_season') }}</option>
-                                                    </select>
-                                                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">@{{ passTypeHelp(ticket.pass_usage_type) }}</p>
-                                                </div>
-
-                                                <!-- Admissions per event (holder + guests) -->
-                                                <div>
-                                                    <x-input-label :value="__('messages.pass_admits_per_event')" />
-                                                    <x-text-input type="number" min="1" step="1" placeholder="1" v-model.number="ticket.pass_admits_per_event" class="mt-1 block w-full sm:w-48" />
-                                                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ __('messages.pass_admits_per_event_help') }}</p>
-                                                    <p v-if="ticket.pass_admits_per_event > 1" class="mt-1 text-xs text-[var(--brand-blue)]">@{{ ticket.pass_admits_per_event }} {{ __('messages.pass_admits_people_including_holder') }}</p>
-                                                </div>
-
-                                                <!-- Visit cap (total) -->
-                                                <div v-if="ticket.pass_usage_type === 'total'">
-                                                    <x-input-label :value="__('messages.pass_max_uses')" />
-                                                    <x-text-input type="number" min="1" step="1" v-model.number="ticket.pass_max_uses" class="mt-1 block w-full sm:w-48" />
-                                                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ __('messages.pass_max_uses_help') }}</p>
-                                                </div>
-
-                                                <!-- Validity window (not for season pass, which is bound by recurrence) -->
-                                                <div v-if="ticket.pass_usage_type !== 'per_occurrence'">
-                                                    <x-input-label :value="__('messages.pass_valid_days')" />
-                                                    <x-text-input type="number" min="1" step="1" v-model.number="ticket.pass_valid_days" class="mt-1 block w-full sm:w-48" />
-                                                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ __('messages.pass_valid_days_help') }}</p>
-                                                </div>
-
-                                                <!-- Coverage (cross-event subscriptions) -->
-                                                <div v-if="ticket.pass_usage_type !== 'per_occurrence'">
-                                                    <x-input-label :value="__('messages.pass_coverage')" />
-                                                    <p class="text-xs text-gray-500 dark:text-gray-400 mb-1">{{ __('messages.pass_coverage_help') }}</p>
-                                                    <select v-model="ticket.pass_scope" class="block w-full sm:w-72 text-sm border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
-                                                        <option value="all_events">{{ __('messages.pass_scope_all_events') }}</option>
-                                                        <option value="sub_schedule">{{ __('messages.pass_scope_sub_schedule') }}</option>
-                                                        <option value="specific_events">{{ __('messages.pass_scope_specific_events') }}</option>
-                                                    </select>
-                                                    <p v-if="ticket.pass_scope === 'all_events'" class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ __('messages.pass_scope_all_events_help') }}</p>
-
-                                                    <div v-if="ticket.pass_scope === 'sub_schedule'" class="mt-2">
-                                                        <select v-model="ticket.pass_scope_group_id" class="block w-full sm:w-72 text-sm border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
-                                                            <option value="">{{ __('messages.select_sub_schedule') }}</option>
-                                                            <option v-for="g in passGroups" :key="g.id" :value="g.id">@{{ g.name }}</option>
-                                                        </select>
-                                                        <p v-if="passGroups.length === 0" class="mt-1 text-xs text-amber-600 dark:text-amber-400">{{ __('messages.pass_no_sub_schedules') }}</p>
-                                                    </div>
-
-                                                    <div v-if="ticket.pass_scope === 'specific_events'" class="mt-2">
-                                                        <input type="text" v-model="passEventSearch[index]" placeholder="{{ __('messages.search_events') }}" class="block w-full text-sm border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
-                                                        <div class="mt-2 max-h-48 overflow-y-auto border border-gray-200 dark:border-gray-700 rounded-lg p-2 space-y-1">
-                                                            <label v-for="e in getFilteredPassEvents(index)" :key="e.id" class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300 cursor-pointer">
-                                                                <input type="checkbox" :value="e.id" v-model="ticket.pass_event_ids" class="h-4 w-4 text-[var(--brand-blue)] focus:ring-[var(--brand-blue)] border-gray-300 rounded">
-                                                                <span>@{{ e.name }}</span>
-                                                            </label>
-                                                            <p v-if="getFilteredPassEvents(index).length === 0" class="text-xs text-gray-500 dark:text-gray-400">{{ __('messages.no_events_found') }}</p>
-                                                        </div>
-                                                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">@{{ ticket.pass_event_ids.length }} {{ __('messages.events_covered') }}</p>
-                                                        <p v-if="ticket.pass_event_ids.length === 0" class="mt-1 text-xs text-amber-600 dark:text-amber-400">{{ __('messages.pass_no_events_warning') }}</p>
-                                                    </div>
-                                                </div>
-
-                                                <!-- Advance booking -->
-                                                <div>
-                                                    <label class="flex items-center gap-3 cursor-pointer">
-                                                        <button type="button" role="switch" :aria-checked="ticket.pass_allow_booking ? 'true' : 'false'" @click="ticket.pass_allow_booking = !ticket.pass_allow_booking"
-                                                            :class="['relative inline-flex h-6 w-11 flex-shrink-0 rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--brand-blue)] focus:ring-offset-2 dark:focus:ring-offset-gray-800', ticket.pass_allow_booking ? 'bg-[var(--brand-button-bg)]' : 'bg-gray-200 dark:bg-gray-700']">
-                                                            <span :class="['inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform mt-0.5', ticket.pass_allow_booking ? 'translate-x-5 rtl:-translate-x-5' : 'translate-x-0.5 rtl:-translate-x-0.5']"></span>
-                                                        </button>
-                                                        <span class="text-sm text-gray-700 dark:text-gray-300">{{ __('messages.pass_allow_booking_label') }}</span>
-                                                    </label>
-                                                    <p class="mt-1 ms-14 text-xs text-gray-500 dark:text-gray-400">{{ __('messages.pass_allow_booking_help') }}</p>
-
-                                                    <div v-if="ticket.pass_allow_booking" class="mt-3 ms-14 space-y-3">
-                                                        <div class="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 rounded-lg p-3">
-                                                            <div class="flex items-start gap-2">
-                                                                <svg class="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                                                                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
-                                                                </svg>
-                                                                <p class="text-xs text-amber-800 dark:text-amber-200">{{ __('messages.pass_shared_capacity_warning') }}</p>
-                                                            </div>
-                                                        </div>
-                                                        <div>
-                                                            <x-input-label :value="__('messages.pass_seats_per_occurrence')" />
-                                                            <x-text-input type="number" min="1" step="1" v-model.number="ticket.pass_seats_per_occurrence" class="mt-1 block w-full sm:w-48" />
-                                                            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ __('messages.pass_seats_per_occurrence_help') }}</p>
-                                                        </div>
-                                                        <div>
-                                                            <x-input-label :value="__('messages.pass_cancel_cutoff_label')" />
-                                                            <select v-model="ticket.pass_cancel_cutoff_hours" class="mt-1 block w-full sm:w-72 text-sm border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
-                                                                <option value="">{{ __('messages.pass_cancel_anytime') }}</option>
-                                                                <option :value="0">{{ __('messages.pass_cancel_until_start') }}</option>
-                                                                @foreach ([12, 24, 48, 72, 168] as $cutoffHours)
-                                                                <option :value="{{ $cutoffHours }}">{{ __('messages.pass_cancel_hours_before', ['hours' => $cutoffHours]) }}</option>
-                                                                @endforeach
-                                                                <!-- A stored value outside the presets (e.g. restored from a backup)
-                                                                     must stay visible and selected, not render a blank select. -->
-                                                                <option v-if="![0, 12, 24, 48, 72, 168].includes(ticket.pass_cancel_cutoff_hours) && ticket.pass_cancel_cutoff_hours !== '' && ticket.pass_cancel_cutoff_hours !== null"
-                                                                    :value="ticket.pass_cancel_cutoff_hours">@{{ passCancelHoursLabel(ticket.pass_cancel_cutoff_hours) }}</option>
-                                                            </select>
-                                                            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ __('messages.pass_cancel_cutoff_help') }}</p>
-                                                        </div>
-                                                        <div v-if="ticket.pass_cancel_cutoff_hours !== '' && ticket.pass_cancel_cutoff_hours !== null">
-                                                            <x-input-label :value="__('messages.pass_late_cancel_policy_label')" />
-                                                            <select v-model="ticket.pass_late_cancel_policy" class="mt-1 block w-full sm:w-72 text-sm border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
-                                                                <option value="forfeit">{{ __('messages.pass_late_cancel_forfeit') }}</option>
-                                                                <option value="block">{{ __('messages.pass_late_cancel_block') }}</option>
-                                                            </select>
-                                                            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ __('messages.pass_late_cancel_policy_help') }}</p>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                            </div>
-
-                                            <template v-if="ticket.is_pass">
-                                                <input type="hidden" v-bind:name="`tickets[${index}][is_pass]`" :value="1">
-                                                <input type="hidden" v-bind:name="`tickets[${index}][pass_usage_type]`" :value="ticket.pass_usage_type">
-                                                <input type="hidden" v-bind:name="`tickets[${index}][pass_max_uses]`" :value="ticket.pass_max_uses || ''">
-                                                <input type="hidden" v-bind:name="`tickets[${index}][pass_valid_days]`" :value="ticket.pass_valid_days || ''">
-                                                <input type="hidden" v-bind:name="`tickets[${index}][pass_scope]`" :value="ticket.pass_scope">
-                                                <input type="hidden" v-bind:name="`tickets[${index}][pass_scope_group_id]`" :value="ticket.pass_scope_group_id || ''">
-                                                <input type="hidden" v-bind:name="`tickets[${index}][pass_event_ids]`" :value="JSON.stringify(ticket.pass_event_ids || [])">
-                                                <input type="hidden" v-bind:name="`tickets[${index}][pass_allow_booking]`" :value="ticket.pass_allow_booking ? 1 : 0">
-                                                <input type="hidden" v-bind:name="`tickets[${index}][pass_seats_per_occurrence]`" :value="ticket.pass_seats_per_occurrence || ''">
-                                                <input type="hidden" v-bind:name="`tickets[${index}][pass_cancel_cutoff_hours]`" :value="ticket.pass_cancel_cutoff_hours === '' || ticket.pass_cancel_cutoff_hours === null ? '' : ticket.pass_cancel_cutoff_hours">
-                                                <input type="hidden" v-bind:name="`tickets[${index}][pass_late_cancel_policy]`" :value="ticket.pass_late_cancel_policy || 'forfeit'">
-                                                <input type="hidden" v-bind:name="`tickets[${index}][pass_admits_per_event]`" :value="ticket.pass_admits_per_event || ''">
-                                            </template>
-                                            <input v-else type="hidden" v-bind:name="`tickets[${index}][is_pass]`" :value="0">
-                                        </div>
-                                        <!-- Ticket-level Custom Fields -->
-                                        <div class="mt-4" v-if="ticket.custom_fields && Object.keys(ticket.custom_fields).length > 0">
-                                            <x-input-label :value="__('messages.custom_fields') . ' (' . __('messages.per_ticket') . ')'" />
-                                            <div :id="`ticket-${index}-custom-fields`">
-                                            <div v-for="(field, fieldKey) in ticket.custom_fields" :key="fieldKey" :data-ticket-field-key="fieldKey" class="mt-2 p-3 border border-gray-200 dark:border-gray-600 rounded-lg flex items-start gap-2">
-                                                <div v-show="Object.keys(ticket.custom_fields).length > 1" class="custom-field-drag-handle cursor-grab text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 flex-shrink-0 mt-1">
-                                                    <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-                                                        <path d="M7 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM13 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM7 8a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM13 8a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM7 14a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM13 14a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/>
-                                                    </svg>
-                                                </div>
-                                                <div class="flex-1 min-w-0">
-                                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                                    <div>
-                                                        <x-input-label :value="__('messages.field_name')" class="text-xs" />
-                                                        <x-text-input type="text" v-model="field.name" class="mt-1 block w-full text-sm" v-bind:required="event.tickets_enabled || event.rsvp_enabled" v-bind:class="{ 'border-red-500': formSubmitAttempted && !field.name }" />
-                                                        <p v-if="formSubmitAttempted && !field.name" class="mt-1 text-xs text-red-600">{{ __('messages.field_name_required') }}</p>
-                                                    </div>
-                                                    <div>
-                                                        <x-input-label :value="__('messages.field_type')" class="text-xs" />
-                                                        <select v-model="field.type" class="mt-1 block w-full text-sm border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
-                                                            <option value="string">{{ __('messages.type_string') }}</option>
-                                                            <option value="multiline_string">{{ __('messages.type_multiline_string') }}</option>
-                                                            <option value="switch">{{ __('messages.type_switch') }}</option>
-                                                            <option value="date">{{ __('messages.type_date') }}</option>
-                                                            <option value="dropdown">{{ __('messages.type_dropdown') }}</option>
-                                                            <option value="multiselect">{{ __('messages.type_multiselect') }}</option>
-                                                        </select>
-                                                    </div>
-                                                </div>
-                                                @if($role->language_code !== 'en')
-                                                <div class="mt-2">
-                                                    <x-input-label :value="__('messages.english_name')" class="text-xs" />
-                                                    <x-text-input type="text" v-model="field.name_en" class="mt-1 block w-full text-sm" placeholder="{{ __('messages.auto_translated_placeholder') }}" />
-                                                </div>
-                                                @endif
-                                                <div class="mt-2" v-if="field.type === 'dropdown' || field.type === 'multiselect'">
-                                                    <x-input-label :value="__('messages.field_options')" class="text-xs" />
-                                                    <x-text-input type="text" v-model="field.options" class="mt-1 block w-full text-sm" placeholder="{{ __('messages.options_placeholder') }}" />
-                                                </div>
-                                                <div class="mt-2 flex items-center justify-between">
-                                                    <div class="flex items-center">
-                                                        <input type="checkbox" v-model="field.required" :id="`ticket_${index}_field_required_${fieldKey}`" class="h-4 w-4 text-[var(--brand-blue)] focus:ring-[var(--brand-blue)] border-gray-300 rounded">
-                                                        <label :for="`ticket_${index}_field_required_${fieldKey}`" class="ms-2 text-sm text-gray-700 dark:text-gray-300 cursor-pointer">{{ __('messages.field_required') }}</label>
-                                                    </div>
-                                                    <button type="button" @click="removeTicketCustomField(index, fieldKey)" class="text-red-600 hover:text-red-800 dark:text-red-400 text-sm">
-                                                        {{ __('messages.remove') }}
-                                                    </button>
-                                                </div>
-                                                </div>
-                                            </div>
-                                            </div>
-                                        </div>
-                                        <input type="hidden" v-bind:name="`tickets[${index}][custom_fields]`" :value="JSON.stringify(ticket.custom_fields || {})">
-                                        <input type="hidden" v-bind:name="`tickets[${index}][volume_discount]`" :value="ticket.volume_discount ? JSON.stringify(ticket.volume_discount) : ''">
-                                        <input type="hidden" v-bind:name="`tickets[${index}][max_per_order]`" :value="(ticket.max_per_order === null || ticket.max_per_order === undefined || ticket.max_per_order === '') ? '' : ticket.max_per_order">
-
-                                        </div>
-                                    </div>
-
-                                    <!-- Total Tickets Mode Selection -->
-                                    <!-- Hidden for an allocated event: quantities come from the plan, so two
-                                         equal sections would offer "combined" by accident and the server
-                                         refuses it anyway (Event::hasSameTicketQuantities). -->
-                                    <div v-if="hasSameTicketQuantities && tickets.length > 1 && !event.seating_plan_id" class="mt-6 p-4 border rounded-lg bg-gray-50 dark:bg-gray-800">
-                                        <div class="space-y-3">
-                                            <div class="flex items-center">
-                                                <input id="total_tickets_individual" name="total_tickets_mode" type="radio"
-                                                    value="individual" v-model="event.total_tickets_mode"
-                                                    class="h-4 w-4 text-[var(--brand-blue)] focus:ring-[var(--brand-blue)] border-gray-300">
-                                                <label for="total_tickets_individual" class="ms-3 block text-sm font-medium text-gray-900 dark:text-gray-100">
-                                                    {{ __('messages.individual_quantities') }} (@{{ getTotalTicketQuantity }} total)
-                                                    <p class="text-xs text-gray-600 dark:text-gray-400">
-                                                        {{ __('messages.individual_quantities_help') }}
-                                                    </p>
-                                                </label>
-                                            </div>
-                                            <div class="flex items-center">
-                                                <input id="total_tickets_combined" name="total_tickets_mode" type="radio"
-                                                    value="combined" v-model="event.total_tickets_mode"
-                                                    class="h-4 w-4 text-[var(--brand-blue)] focus:ring-[var(--brand-blue)] border-gray-300">
-                                                <label for="total_tickets_combined" class="ms-3 block text-sm font-medium text-gray-900 dark:text-gray-100">
-                                                    {{ __('messages.combined_total') }} (@{{ getCombinedTotalQuantity }} total)
-                                                    <p class="text-xs text-gray-600 dark:text-gray-400">
-                                                        {{ __('messages.combined_total_help') }}
-                                                    </p>
-                                                </label>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <div class="flex gap-2 mt-4">
-                                        <button type="button" @click="addTicket" class="event-ticket-add">
-                                            + {{ __('messages.add_another_ticket_type') }}
-                                        </button>
-                                    </div>
+                                    {{-- The ticket types are the form's (the tab's summary, the presets, the promo codes, the
+                                         Seating row and the save read them); EventTicketTypes.vue draws and edits them, and
+                                         TicketTypesEditor says what they start from. --}}
+                                    <event-ticket-types ref="ticketTypes" :tickets="tickets" :event="event" :is-pro="isPro" :is-recurring="isRecurring"
+                                        :form-submit-attempted="formSubmitAttempted" :seating-bands="seatingBands" :selected-seating-plan="selectedSeatingPlan"
+                                        :setup="ticketTypesSetup" @changed="markTabDirty('section-tickets')"></event-ticket-types>
                                 </div>
                                 </div>
 
@@ -3830,7 +3234,7 @@
                                 {{-- A schedule with no seating plan yet: the first row says what one is for and
                                      leads to where it is built. It used to be a panel of its own above the ticket
                                      types (the 2026-11 design makes it a row). Not a ticket-tab: it opens no pane. --}}
-                                @if ($role->isVenue() && (new \App\Services\Schedules\ScheduleSelling($role))->seatingEnabled() && $seatingPlanOptions->isEmpty())
+                                @if ($ticketSeating->offersNewPlan)
                                 <a href="{{ route('role.view_admin', ['subdomain' => $subdomain, 'tab' => 'seating']) }}" class="event-subrow event-subrow-link" v-show="event.tickets_enabled"
                                     data-row-action="{{ __('messages.seating_new_plan') }}" data-seating-row>
                                     <span class="event-row-title">{{ __('messages.seating_plan') }}</span>
@@ -3839,7 +3243,7 @@
                                 @endif
                                 {{-- A venue with plans: the row says which plan the event uses and opens the select,
                                      the room and the band warning in place, like the rows after it. --}}
-                                @if ($seatingPlanOptions->isNotEmpty())
+                                @if ($ticketSeating->seatingPlanOptions->isNotEmpty())
                                 <button type="button" class="event-subrow ticket-tab" data-tab="seating" v-cloak v-show="event.tickets_enabled" @click="toggleTicketRow('seating')"
                                     :aria-expanded="activeTicketTab === 'seating' ? 'true' : 'false'">
                                     <span class="event-row-title">{{ __('messages.seating_plan') }}</span>
@@ -3847,53 +3251,11 @@
                                     <svg class="event-row-chevron" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
                                 </button>
                                 <div v-show="activeTicketTab === 'seating' && event.tickets_enabled" data-ticket-pane="seating" class="event-subrow-body">
-                                    <label for="seating_plan_id" class="sr-only">{{ __('messages.seating_plan') }}</label>
-                                    <select id="seating_plan_id" name="seating_plan_id" v-model="event.seating_plan_id"
-                                        class="block w-full rounded-md border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] shadow-sm">
-                                        <option value="">{{ __('messages.seating_no_plan') }}</option>
-                                        @foreach ($seatingPlanOptions as $option)
-                                            <option v-pre value="{{ $option['id'] }}">{{ $option['name'] }}</option>
-                                        @endforeach
-                                    </select>
-                                    <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ __('messages.seating_plan_help') }}</p>
-
-                                    {{-- The room, once one is chosen. Decorative - the seat count
-                                         beside it says the same thing in words. --}}
-                                    <div v-if="selectedSeatingPlan && selectedSeatingPlan.thumb" class="mt-3 flex items-center gap-4">
-                                        <svg :viewBox="selectedSeatingPlan.thumb.viewBox" class="h-20 w-40 shrink-0"
-                                             aria-hidden="true" focusable="false" preserveAspectRatio="xMidYMid meet">
-                                            <circle v-for="(dot, i) in selectedSeatingPlan.thumb.dots" :key="i"
-                                                :cx="dot.x" :cy="dot.y" r="6" :fill="dot.c" opacity="0.75" />
-                                        </svg>
-                                        <p class="text-sm text-gray-500 dark:text-gray-400">
-                                            @{{ selectedSeatingPlan.seats }} {{ __('messages.seating_seats') }}
-                                        </p>
-                                    </div>
-
-                                    {{-- A section whose band no ticket prices is unsellable, and the
-                                         only place that ever surfaced was a box-office refusal at
-                                         the counter. Say it while the prices are being set. --}}
-                                    <div v-if="unmappedSeatingBands.length"
-                                         class="mt-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 rounded-lg p-3 flex items-start gap-2">
-                                        <svg class="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" fill="none" viewBox="0 0 24 24"
-                                             stroke-width="1.5" stroke="currentColor" aria-hidden="true">
-                                            <path stroke-linecap="round" stroke-linejoin="round"
-                                                  d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z" />
-                                        </svg>
-                                        <p class="text-sm text-amber-800 dark:text-amber-200">
-                                            @{{ unmappedBandWarning }}
-                                        </p>
-                                    </div>
-                                    @if ($event->exists && $event->hasAllocatedSeating())
-                                        <div v-if="event.seating_plan_id" class="mt-3 flex flex-wrap gap-3">
-                                            <x-secondary-link :href="route('box_office.show', ['subdomain' => $subdomain, 'hash' => \App\Utils\UrlUtils::encodeId($event->id)])">
-                                                {{ __('messages.seating_box_office') }}
-                                            </x-secondary-link>
-                                            <x-secondary-link :href="route('seating.occurrence_design', ['subdomain' => $subdomain, 'hash' => \App\Utils\UrlUtils::encodeId($event->id)])">
-                                                {{ __('messages.seating_modify_this_date') }}
-                                            </x-secondary-link>
-                                        </div>
-                                    @endif
+                                    {{-- The plan is the form's (the row's summary, the ticket types' band selects and the
+                                         presets read it); EventSeating.vue draws and edits it, and TicketSeatingEditor
+                                         says which plans the venue has. --}}
+                                    <event-seating :event="event" :seating-plan-options="seatingPlanOptions" :selected-seating-plan="selectedSeatingPlan"
+                                        :unmapped-seating-bands="unmappedSeatingBands" :setup="ticketSeatingSetup"></event-seating>
                                 </div>
                                 @endif
                                 <button type="button" class="event-subrow ticket-tab" data-tab="payment" v-cloak v-show="event.tickets_enabled" @click="toggleTicketRow('payment')"
@@ -3904,228 +3266,12 @@
                                 </button>
                                 <!-- Payment Tab -->
                                 <div v-show="activeTicketTab === 'payment'" data-ticket-pane="payment" class="event-subrow-body">
-
-                                {{-- No payment method configured at all. The selector below is skipped
-                                     entirely in that case, so the whole tab used to be a currency
-                                     dropdown and a text-xs link, and the event would save, publish and
-                                     take no money. That was survivable while selling was Pro-only; the
-                                     free plan sends a much larger cohort down this exact path, so the
-                                     setup step has to be first-class.
-
-                                     Opens in a new tab deliberately: this form is unsaved. --}}
-                                {{-- Said once (the 2026-11 review): while the amber band above the ticket types
-                                     says it, this pane drops its own heading and keeps the how, and its button is
-                                     outlined, because the save bar's Save is the form's one solid blue button.
-                                     No icon chip. --}}
-                                @if (! $connectedGateways)
-                                <div class="mb-6 ap-card rounded-xl p-6" v-show="event.tickets_enabled">
-                                    <h3 class="text-base font-semibold text-gray-900 dark:text-gray-100"
-                                        v-show="! (ticketChoice === 'tickets' && anyTicketPriced && paymentWarning && ! ticketsNeedPro)">{{ __('messages.connect_stripe_to_get_paid') }}</h3>
-                                    <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">{{ __('messages.connect_stripe_to_get_paid_body') }}</p>
-                                    <div class="mt-4 flex flex-wrap items-center gap-3">
-                                        <x-secondary-link href="{{ route('profile.edit') }}#section-payment-methods" target="_blank" rel="noopener">
-                                            {{ __('messages.connect_stripe') }}
-                                        </x-secondary-link>
-                                        <span class="text-sm text-gray-500 dark:text-gray-400">{{ __('messages.connect_stripe_reload_hint') }}</span>
-                                    </div>
-                                </div>
-                                @elseif ($user->stripe_account_id && ! $user->stripe_completed_at)
-                                {{-- Stripe onboarding is asynchronous, so this window is real and had no UI
-                                     anywhere in the panel. --}}
-                                <div class="mb-6 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 rounded-lg p-3 flex items-start gap-2" v-show="event.tickets_enabled">
-                                    <svg class="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" /></svg>
-                                    <div class="text-sm text-amber-800 dark:text-amber-200">{{ __('messages.stripe_verifying') }}</div>
-                                </div>
-                                @elseif (! $onlineGateways)
-                                {{-- Connected, but not to anything that can take money in this currency. The
-                                     nudge above is Stripe-specific and would be actively wrong advice here:
-                                     on the selfhost installs this case is commonest on, Stripe is precisely
-                                     what is unavailable. Naming the currency instead points at the fix. --}}
-                                <div class="mb-6 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 rounded-lg p-3 flex items-start gap-2" v-show="event.tickets_enabled">
-                                    <svg class="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z" /></svg>
-                                    <div class="text-sm text-amber-800 dark:text-amber-200">
-                                        {{-- v-pre: the currency is the event's own text, and this is inside the mount. --}}
-                                        <div class="font-semibold" v-pre>{{ __('messages.no_payment_method_for_currency', ['currency' => $event->ticket_currency_code]) }}</div>
-                                        <p class="mt-1" v-pre>{{ __('messages.no_payment_method_for_currency_body', ['currency' => $event->ticket_currency_code]) }}</p>
-                                    </div>
-                                </div>
-                                @endif
-
-                                {{-- PayPal in test mode, which has nowhere else to announce itself.
-                                     Payfast puts its warning on the interstitial it renders before
-                                     redirecting; PayPal is a plain redirect, so the only signal an
-                                     owner gets is the suffix in the dropdown below - and a forgotten
-                                     toggle sells tickets that look entirely normal and take no money.
-                                     Worth more here than for Payfast, because PayPal's sandbox is a
-                                     separate API host AND a separate set of credentials, so it is
-                                     easier to leave switched on by accident.
-
-                                     v-show on the Vue model rather than a server-side branch on the
-                                     stored method: the owner can pick PayPal without reloading. --}}
-                                @if (! empty($paymentGateways->get('paypal')?->credentialsFor($user)['paypal_sandbox']))
-                                <div class="mb-6 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 rounded-lg p-3 flex items-start gap-2"
-                                     v-show="event.tickets_enabled && event.payment_method === 'paypal'">
-                                    <svg class="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z" /></svg>
-                                    <div class="text-sm text-amber-800 dark:text-amber-200">{{ __('messages.paypal_test_mode_warning') }}</div>
-                                </div>
-                                @endif
-
-                                {{-- Razorpay with Test Mode keys, for the reason above: a plain redirect,
-                                     so the dropdown's "(Test mode)" suffix is all an owner would
-                                     otherwise see. Razorpay has no sandbox switch to forget; the key
-                                     itself decides (rzp_test_), so the way out is entering the live
-                                     keys. --}}
-                                @if (\App\Services\Payments\Razorpay\RazorpayClient::isTestKey($paymentGateways->get('razorpay')?->credentialsFor($user)['razorpay_key_id'] ?? null))
-                                <div class="mb-6 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 rounded-lg p-3 flex items-start gap-2"
-                                     v-show="event.tickets_enabled && event.payment_method === 'razorpay'">
-                                    <svg class="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z" /></svg>
-                                    <div class="text-sm text-amber-800 dark:text-amber-200">{{ __('messages.razorpay_test_mode_warning') }}</div>
-                                </div>
-                                @endif
-
-                                @if ($connectedGateways || $storedGateway)
-                                <div class="mb-6">
-                                    <x-input-label for="payment_method" :value="__('messages.payment_method')"/>
-                                    <select id="payment_method" name="payment_method" v-model="event.payment_method" :required="event.tickets_enabled"
-                                        class="mt-1 block w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
-                                        {{-- Ordered by config('payments.gateways'), and filtered to what this owner has
-                                             connected and what can settle this event's currency. A gateway that cannot
-                                             take the currency is omitted rather than shown and then rejected.
-
-                                             v-pre on every option: the label can carry owner-typed text (a Payfast
-                                             merchant id, an API-sourced company name), and this select sits inside the
-                                             Vue mount, where a server-rendered text node is compiled as a template.
-                                             Same guard as the sub-schedule options further up this file. --}}
-                                        @foreach ($selectableGateways as $gatewayKey => $gateway)
-                                        <option v-pre value="{{ $gatewayKey }}">{{ $gateway->label($user) }}</option>
-                                        @endforeach
-                                        {{-- The SAVED method stays visible even when no longer offerable (currency
-                                             changed after saving, gateway disconnected). Without this the select
-                                             rendered blank, a blank select posts nothing, and the stale value silently
-                                             survived every save - the state that let a USD event keep charging through
-                                             Payfast. Showing it lets the owner see and fix it; checkout guards remain
-                                             the authority either way. --}}
-                                        @if ($storedGateway)
-                                        <option v-pre value="{{ $event->payment_method }}">{{ $storedGateway->label($user) }} - {{ __('messages.payment_method_unavailable') }}</option>
-                                        @endif
-                                    </select>
-                                    <div class="text-xs pt-1">
-                                        <x-link href="{{ route('profile.edit') }}#section-payment-methods" target="_blank">
-                                            {{ __('messages.manage_payment_methods') }}
-                                        </x-link>
-                                    </div>
-                                </div>
-                                @endif
-
-                                <div class="mb-6">
-                                    <x-input-label for="ticket_currency_code" :value="__('messages.currency')"/>
-                                    <select id="ticket_currency_code" name="ticket_currency_code" v-model="event.ticket_currency_code" :required="event.tickets_enabled" data-searchable @disabled($currencyLocked ?? false)
-                                        class="mt-1 block w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
-                                        @foreach ($currencies as $currency)
-                                        @if ($loop->index == 2)
-                                        <option disabled>──────────</option>
-                                        @endif
-                                        <option value="{{ $currency->value }}" {{ $event->ticket_currency_code == $currency->value ? 'selected' : '' }}>
-                                            {{ $currency->value }} - {{ $currency->label }}
-                                        </option>
-                                        @endforeach
-                                    </select>
-                                    @if (($currencyLocked ?? false) && ! $errors->has('ticket_currency_code'))
-                                    <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ __('messages.currency_locked_after_sales') }}</p>
-                                    @endif
-                                    <x-input-error class="mt-2" :messages="$errors->get('ticket_currency_code')" />
-                                    @if (! $connectedGateways)
-                                    <div class="text-xs pt-1">
-                                        <x-link href="{{ route('profile.edit') }}#section-payment-methods" target="_blank">
-                                            {{ __('messages.manage_payment_methods') }}
-                                        </x-link>
-                                    </div>
-                                    @endif
-                                </div>
-
-                                <div class="mb-6" v-show="gatewayCapabilities[event.payment_method]?.payment_instructions">
-                                    <x-input-label for="payment_instructions" :value="__('messages.payment_instructions')" optional />
-                                    <textarea id="payment_instructions" name="payment_instructions" v-model="event.payment_instructions" rows="4" data-content-dir="{{ content_dir($role) }}"
-                                        class="html-editor mt-1 block w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm"></textarea>
-                                    <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ __('messages.payment_instructions_help') }}</p>
-                                </div>
-
-                                {{-- Installments. Event-level and here rather than per ticket row: the
-                                     split is computed on the post-discount ORDER total, so a per-ticket
-                                     flag would have states that silently do nothing (on for one ticket
-                                     and off for another, buyer picks both, option vanishes). This is
-                                     also where an organizer already is when thinking about how they get
-                                     paid. Stripe only - nothing else can charge a saved card. --}}
-                                <div class="mb-6" v-show="gatewayCapabilities[event.payment_method]?.installments">
-                                    <div class="flex items-start justify-between gap-3">
-                                        <div class="min-w-0">
-                                            <label for="installments_enabled" class="text-sm font-medium text-gray-700 dark:text-gray-300 flex items-center gap-2">
-                                                {{ __('messages.installments_label') }}
-                                                @if (! $role->isPro())
-                                                    <x-lock-badge tier="pro" />
-                                                @endif
-                                            </label>
-                                            <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">{{ __('messages.installments_help') }}</p>
-                                        </div>
-                                        <button type="button" role="switch" id="installments_enabled"
-                                            :aria-checked="event.installments_enabled ? 'true' : 'false'"
-                                            :disabled="!isPro && !event.installments_enabled"
-                                            @click="(isPro || event.installments_enabled) && (event.installments_enabled = !event.installments_enabled)"
-                                            :class="[event.installments_enabled ? 'bg-[var(--brand-button-bg)]' : 'bg-gray-200 dark:bg-gray-700', (!isPro && !event.installments_enabled) ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer']"
-                                            class="relative inline-flex h-6 w-11 flex-shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-[var(--brand-blue)] focus:ring-offset-2 dark:focus:ring-offset-gray-800">
-                                            <span aria-hidden="true" :class="event.installments_enabled ? 'translate-x-5 rtl:-translate-x-5' : 'translate-x-0'"
-                                                class="pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200"></span>
-                                        </button>
-                                    </div>
-
-                                    {{-- The v-else is load-bearing: with only the v-if inputs, switching
-                                         the toggle OFF posts nothing at all and the stored values
-                                         survive the save. Same idiom as the pass block. --}}
-                                    <template v-if="event.installments_enabled">
-                                        <input type="hidden" name="installments_enabled" value="1">
-                                    </template>
-                                    <input v-else type="hidden" name="installments_enabled" value="0">
-
-                                    <div v-if="event.installments_enabled" class="mt-4 pl-1 border-l-2 border-gray-100 dark:border-gray-700">
-                                        <div class="pl-4 grid grid-cols-1 min-[900px]:grid-cols-3 gap-4">
-                                            <div>
-                                                <x-input-label for="installment_count" :value="__('messages.installment_count')" />
-                                                <select id="installment_count" name="installment_count" v-model.number="event.installment_count"
-                                                    class="mt-1 block w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
-                                                    <option v-for="n in [2,3,4,5,6,8,10,12]" :key="n" :value="n">@{{ n }}</option>
-                                                </select>
-                                                <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">{{ __('messages.installment_count_help') }}</p>
-                                            </div>
-                                            <div>
-                                                <x-input-label for="installment_final_days_before" :value="__('messages.installment_final_days_before')" />
-                                                <input id="installment_final_days_before" name="installment_final_days_before" type="number" min="7" max="365"
-                                                    v-model.number="event.installment_final_days_before"
-                                                    class="mt-1 block w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm" />
-                                                <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">{{ __('messages.installment_final_days_before_help') }}</p>
-                                            </div>
-                                            <div>
-                                                <x-input-label for="installment_min_order_amount" :value="__('messages.installment_min_order_amount')" />
-                                                <input id="installment_min_order_amount" name="installment_min_order_amount" type="number" min="0" step="0.01"
-                                                    v-model="event.installment_min_order_amount"
-                                                    class="mt-1 block w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm" />
-                                                <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">{{ __('messages.installment_min_order_amount_help') }}</p>
-                                            </div>
-                                        </div>
-
-                                        {{-- Live preview rather than a save-time validation error. By the
-                                             time a validation message fires the organizer has already
-                                             made their choices; this tells them, while they are choosing,
-                                             that four monthly payments on a November event sold in August
-                                             would land the last one after the doors open. --}}
-                                        <div class="pl-4 mt-4">
-                                            <div v-if="installmentPreviewFits === false" class="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 rounded-lg p-3 flex items-start gap-2">
-                                                <svg class="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z" /></svg>
-                                                <div class="text-sm text-amber-800 dark:text-amber-200">@{{ installmentPreviewText }}</div>
-                                            </div>
-                                            <p v-else-if="installmentPreviewText" class="text-sm text-gray-600 dark:text-gray-400">@{{ installmentPreviewText }}</p>
-                                        </div>
-                                    </div>
-                                </div>
+                                {{-- The row's fields are the form's (the row's summary, the presets and the save read
+                                     them); EventPayment.vue draws and edits them, and TicketPaymentEditor says what
+                                     the owner has connected. --}}
+                                <event-payment :event="event" :is-pro="isPro" :ticket-choice="ticketChoice" :any-ticket-priced="anyTicketPriced"
+                                    :payment-warning="paymentWarning" :tickets-need-pro="ticketsNeedPro" :currencies="ticketPaymentSetup.currencies"
+                                    :setup="ticketPaymentSetup.payment"></event-payment>
                                 </div>
 
                                 {{-- What a buyer is asked and told. Titled "Registration form" on free registration,
@@ -4138,165 +3284,14 @@
                                     <svg class="event-row-chevron" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
                                 </button>
                                 <div id="ticket-pane-checkout" v-show="activeTicketTab === 'checkout'" data-ticket-pane="checkout" class="event-subrow-body">
-
-                                <!-- Donations (Event::offersDonations()): on free registration they need a ticket, so the pane says how. -->
-                                <div class="mb-6" v-if="event.rsvp_enabled && isPro">
-                                    <p class="text-sm text-gray-500 dark:text-gray-400">{{ __('messages.donations_need_tickets') }}</p>
-                                </div>
-                                {{-- Disabled with tickets off ("Tickets elsewhere", "Not needed"): the row is hidden then, and a
-                                     field nobody can see must never refuse the save. --}}
-                                <fieldset class="mb-6" v-else-if="! event.rsvp_enabled" :disabled="! event.tickets_enabled">
-                                    {{-- Below Pro the switch is locked on its way ON only: a schedule that left Pro can still switch donations off. --}}
-                                    <div class="flex items-center gap-3" :class="(isPro || event.donations_enabled) ? '' : 'opacity-60'">
-                                        <label class="relative w-11 h-6 flex-shrink-0" :class="(isPro || event.donations_enabled) ? 'cursor-pointer' : 'cursor-not-allowed'">
-                                            <input id="donations_enabled_checkbox" type="checkbox"
-                                                :checked="event.donations_enabled"
-                                                @change="event.donations_enabled = $event.target.checked"
-                                                :disabled="! isPro && ! event.donations_enabled"
-                                                class="sr-only peer">
-                                            <div class="w-11 h-6 bg-gray-300 dark:bg-gray-600 rounded-full peer-checked:bg-[var(--brand-button-bg)] transition-colors"></div>
-                                            <div class="absolute top-0.5 ltr:left-0.5 rtl:right-0.5 w-5 h-5 bg-white rounded-full shadow-md transition-transform duration-200 peer-checked:ltr:translate-x-5 peer-checked:rtl:-translate-x-5"></div>
-                                        </label>
-                                        <label for="donations_enabled_checkbox" class="text-sm font-medium text-gray-700 dark:text-gray-300" :class="(isPro || event.donations_enabled) ? 'cursor-pointer' : 'cursor-not-allowed'">
-                                            {{ __('messages.donations_toggle') }}
-                                        </label>
-                                        <template v-if="! isPro"><x-lock-badge tier="pro" /></template>
-                                    </div>
-                                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-1 ms-14">{{ __('messages.donations_help') }}</p>
-                                    <input type="hidden" name="donations_enabled" :value="event.donations_enabled ? 1 : 0">
-                                    <input type="hidden" name="donation_custom" :value="event.donation_custom ? 1 : 0">
-
-                                    <div v-if="event.donations_enabled" class="mt-3 ms-14 space-y-4">
-                                        <div v-if="! donationGatewayOk" class="flex items-start gap-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 rounded-lg p-3">
-                                            <svg class="w-5 h-5 flex-shrink-0 text-amber-600 dark:text-amber-400" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" /></svg>
-                                            <p class="text-sm text-amber-800 dark:text-amber-200">
-                                                {{ __('messages.donations_need_online_payment') }}
-                                                <button type="button" class="event-link ms-2" @click="activeTicketTab = 'payment'">{{ __('messages.payment') }}</button>
-                                            </p>
-                                        </div>
-                                        <div>
-                                            <x-input-label :value="__('messages.donation_suggested_amounts')" />
-                                            <div class="mt-1 grid grid-cols-3 gap-2 max-w-xs">
-                                                <input v-for="(amount, index) in event.donation_amounts" :key="'donation-' + index"
-                                                    type="text" inputmode="decimal" name="donation_amounts[]"
-                                                    v-model="event.donation_amounts[index]"
-                                                    :placeholder="donationPlaceholders[index]"
-                                                    :aria-label='@json(__('messages.donation_suggested_amounts')) + " " + (index + 1)'
-                                                    class="block w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-md shadow-sm">
-                                            </div>
-                                            <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">{{ __('messages.donation_suggested_amounts_help') }}</p>
-                                            <x-input-error class="mt-2" :messages="$errors->get('donation_amounts.*')" />
-                                        </div>
-                                        <div class="flex items-center gap-3">
-                                            <label class="relative w-11 h-6 flex-shrink-0 cursor-pointer">
-                                                <input id="donation_custom_checkbox" type="checkbox" :checked="event.donation_custom" @change="event.donation_custom = $event.target.checked" class="sr-only peer">
-                                                <div class="w-11 h-6 bg-gray-300 dark:bg-gray-600 rounded-full peer-checked:bg-[var(--brand-button-bg)] transition-colors"></div>
-                                                <div class="absolute top-0.5 ltr:left-0.5 rtl:right-0.5 w-5 h-5 bg-white rounded-full shadow-md transition-transform duration-200 peer-checked:ltr:translate-x-5 peer-checked:rtl:-translate-x-5"></div>
-                                            </label>
-                                            <label for="donation_custom_checkbox" class="text-sm text-gray-700 dark:text-gray-300 cursor-pointer">{{ __('messages.donation_custom') }}</label>
-                                        </div>
-                                        <div class="max-w-md">
-                                            <x-input-label for="donation_line" :value="__('messages.donation_line')" optional />
-                                            <x-text-input id="donation_line" name="donation_line" type="text" maxlength="120" class="mt-1 block w-full"
-                                                v-model="event.donation_line" :placeholder="__('messages.donation_line_placeholder')" />
-                                            <x-input-error class="mt-2" :messages="$errors->get('donation_line')" />
-                                        </div>
-                                    </div>
-                                </fieldset>
-
-                                <!-- Phone Number -->
-                                <div class="mb-6">
-                                    <div class="flex items-center gap-3">
-                                        <label class="relative w-11 h-6 cursor-pointer flex-shrink-0">
-                                            <input id="ask_phone_checkbox" type="checkbox"
-                                                v-model="event.ask_phone"
-                                                class="sr-only peer"
-                                                @change="event.ask_phone || (event.require_phone = false, event.country_code_phone = false)">
-                                            <div class="w-11 h-6 bg-gray-300 dark:bg-gray-600 rounded-full peer-checked:bg-[var(--brand-button-bg)] transition-colors"></div>
-                                            <div class="absolute top-0.5 ltr:left-0.5 rtl:right-0.5 w-5 h-5 bg-white rounded-full shadow-md transition-transform duration-200 peer-checked:ltr:translate-x-5 peer-checked:rtl:-translate-x-5"></div>
-                                        </label>
-                                        <label for="ask_phone_checkbox" class="text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer">
-                                            {{ __('messages.ask_for_phone_number') }}
-                                        </label>
-                                    </div>
-                                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-1 ms-14">{{ __('messages.ask_for_phone_number_help') }}</p>
-                                    <div class="flex items-center gap-4 mt-2 ms-14" v-if="event.ask_phone">
-                                        <div class="flex items-center">
-                                            <input type="checkbox" v-model="event.require_phone" id="require_phone_checkbox" class="h-4 w-4 text-[var(--brand-blue)] focus:ring-[var(--brand-blue)] border-gray-300 rounded">
-                                            <label for="require_phone_checkbox" class="ms-2 text-sm text-gray-700 dark:text-gray-300 cursor-pointer">{{ __('messages.field_required') }}</label>
-                                        </div>
-                                        <div class="flex items-center">
-                                            <input type="checkbox" v-model="event.country_code_phone" id="country_code_phone_checkbox" class="h-4 w-4 text-[var(--brand-blue)] focus:ring-[var(--brand-blue)] border-gray-300 rounded">
-                                            <label for="country_code_phone_checkbox" class="ms-2 text-sm text-gray-700 dark:text-gray-300 cursor-pointer">{{ __('messages.country_code') }}</label>
-                                        </div>
-                                    </div>
-                                    <input type="hidden" name="ask_phone" :value="event.ask_phone ? 1 : 0">
-                                    <input type="hidden" name="require_phone" :value="event.require_phone ? 1 : 0">
-                                    <input type="hidden" name="country_code_phone" :value="event.country_code_phone ? 1 : 0">
-                                </div>
-
-                                <!-- Event-level Custom Fields -->
-                                <template v-if="isPro">
-                                <div class="mb-6">
-                                    <x-input-label :value="__('messages.custom_fields') . ' (' . __('messages.per_order') . ')'" />
-                                    <p class="event-hint mb-3">{{ __('messages.order_fields_help') }}</p>
-
-                                    <div v-if="eventCustomFields && Object.keys(eventCustomFields).length > 0" id="event-custom-fields-sortable">
-                                        <div v-for="(field, fieldKey) in eventCustomFields" :key="fieldKey" :data-event-field-key="fieldKey" class="mt-2 p-3 border border-gray-200 dark:border-gray-600 rounded-lg flex items-start gap-2">
-                                            <div v-show="Object.keys(eventCustomFields).length > 1" class="custom-field-drag-handle cursor-grab text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 flex-shrink-0 mt-1">
-                                                <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-                                                    <path d="M7 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM13 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM7 8a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM13 8a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM7 14a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM13 14a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/>
-                                                </svg>
-                                            </div>
-                                            <div class="flex-1 min-w-0">
-                                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                                <div>
-                                                    <x-input-label :value="__('messages.field_name')" class="text-xs" />
-                                                    <x-text-input type="text" v-model="field.name" class="mt-1 block w-full text-sm" v-bind:required="event.tickets_enabled || event.rsvp_enabled" v-bind:class="{ 'border-red-500': formSubmitAttempted && !field.name }" />
-                                                    <p v-if="formSubmitAttempted && !field.name" class="mt-1 text-xs text-red-600">{{ __('messages.field_name_required') }}</p>
-                                                </div>
-                                                <div>
-                                                    <x-input-label :value="__('messages.field_type')" class="text-xs" />
-                                                    <select v-model="field.type" class="mt-1 block w-full text-sm border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
-                                                        <option value="string">{{ __('messages.type_string') }}</option>
-                                                        <option value="multiline_string">{{ __('messages.type_multiline_string') }}</option>
-                                                        <option value="switch">{{ __('messages.type_switch') }}</option>
-                                                        <option value="date">{{ __('messages.type_date') }}</option>
-                                                        <option value="dropdown">{{ __('messages.type_dropdown') }}</option>
-                                                        <option value="multiselect">{{ __('messages.type_multiselect') }}</option>
-                                                    </select>
-                                                </div>
-                                            </div>
-                                            @if($role->language_code !== 'en')
-                                            <div class="mt-2">
-                                                <x-input-label :value="__('messages.english_name')" class="text-xs" />
-                                                <x-text-input type="text" v-model="field.name_en" class="mt-1 block w-full text-sm" placeholder="{{ __('messages.auto_translated_placeholder') }}" />
-                                            </div>
-                                            @endif
-                                            <div class="mt-2" v-if="field.type === 'dropdown' || field.type === 'multiselect'">
-                                                <x-input-label :value="__('messages.field_options')" class="text-xs" />
-                                                <x-text-input type="text" v-model="field.options" class="mt-1 block w-full text-sm" placeholder="{{ __('messages.options_placeholder') }}" />
-                                            </div>
-                                            <div class="mt-2 flex items-center justify-between">
-                                                <div class="flex items-center">
-                                                    <input type="checkbox" v-model="field.required" :id="`event_field_required_${fieldKey}`" class="h-4 w-4 text-[var(--brand-blue)] focus:ring-[var(--brand-blue)] border-gray-300 rounded">
-                                                    <label :for="`event_field_required_${fieldKey}`" class="ms-2 text-sm text-gray-700 dark:text-gray-300 cursor-pointer">{{ __('messages.field_required') }}</label>
-                                                </div>
-                                                <button type="button" @click="removeEventCustomField(fieldKey)" class="text-red-600 hover:text-red-800 dark:text-red-400 text-sm">
-                                                    {{ __('messages.remove') }}
-                                                </button>
-                                            </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <input type="hidden" name="custom_fields" :value="JSON.stringify(eventCustomFields || {})">
-                                    <button type="button" @click="addEventCustomField" class="mt-2 text-sm text-[var(--brand-blue)] hover:text-[var(--brand-blue-dark)]" v-if="getEventCustomFieldCount() < 10">
-                                        + {{ __('messages.add_field') }}
-                                    </button>
-                                </div>
-                                </template>
-                                @unless ($isFirstEventRun)
-                                <template v-else>
+                                {{-- The event's fields and the per-order questions are the form's (the row's summary, the
+                                     presets and the save read them); EventCheckout.vue draws and edits them. The upsell
+                                     below Pro is a Blade component, so it is handed in. --}}
+                                <event-checkout :event="event" v-model:event-custom-fields="eventCustomFields" :is-pro="isPro" :form-submit-attempted="formSubmitAttempted"
+                                    :individual-tickets-on="individualTicketsOn" :individual-tickets-plan-locked="individualTicketsPlanLocked" :has-pass-ticket="hasPassTicket"
+                                    :setup="ticketRulesSetup.checkout" @open="activeTicketTab = $event">
+                                    @unless ($isFirstEventRun)
+                                    <template #upgrade>
                                 <x-upgrade-prompt tier="pro" :learnMoreUrl="marketing_url('/features/ticketing')" :subdomain="$subdomain" class="mb-6">
                                     <x-slot:icon>
                                         <svg class="h-7 w-7 text-gray-400 dark:text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -4309,82 +3304,9 @@
                                     <span v-if="eventExists && Object.keys(eventCustomFields || {}).length">{{ __('messages.order_fields_kept_below_pro') }}</span>
                                     <span v-else>{{ __('messages.order_fields_pro_only') }}</span>
                                 </x-upgrade-prompt>
-                                </template>
-                                @endunless
-
-                                <!-- Individual Tickets -->
-                                {{-- Free on free registration (no money is taken), Pro with tickets, which is the
-                                     rule SaveEvent applies. Below Pro with tickets the control carries
-                                     its own lock: disabled rather than hidden, so a free organizer can see the
-                                     feature exists instead of turning it on and watching saveEvent() silently scrub
-                                     it back off. One a lapsed Pro event already sells with is kept, as the server
-                                     keeps it (individualTicketsOn). --}}
-                                {{-- A pass is one redeemable unit per order, so SaveEvent turns this
-                                     off whenever a ticket type is a pass. While one is, the switch is drawn off and
-                                     locked with the reason under it, and posts 0; the stored choice is left alone
-                                     (not v-model), so taking the pass off again shows it as it was. --}}
-                                <div class="mb-6">
-                                    <div class="flex items-center gap-3" :class="(!individualTicketsPlanLocked && !hasPassTicket) ? '' : 'opacity-60'">
-                                        <label class="relative w-11 h-6 flex-shrink-0" :class="(!individualTicketsPlanLocked && !hasPassTicket) ? 'cursor-pointer' : 'cursor-not-allowed'">
-                                            <input id="individual_tickets_checkbox" type="checkbox"
-                                                :checked="individualTicketsOn"
-                                                @change="event.individual_tickets = $event.target.checked"
-                                                :disabled="individualTicketsPlanLocked || hasPassTicket"
-                                                class="sr-only peer">
-                                            <div class="w-11 h-6 bg-gray-300 dark:bg-gray-600 rounded-full peer-checked:bg-[var(--brand-button-bg)] transition-colors"></div>
-                                            <div class="absolute top-0.5 ltr:left-0.5 rtl:right-0.5 w-5 h-5 bg-white rounded-full shadow-md transition-transform duration-200 peer-checked:ltr:translate-x-5 peer-checked:rtl:-translate-x-5"></div>
-                                        </label>
-                                        <label for="individual_tickets_checkbox" class="text-sm font-medium text-gray-700 dark:text-gray-300" :class="(!individualTicketsPlanLocked && !hasPassTicket) ? 'cursor-pointer' : 'cursor-not-allowed'">
-                                            {{ __('messages.individual_tickets') }}
-                                        </label>
-                                        <template v-if="individualTicketsPlanLocked"><x-lock-badge tier="pro" /></template>
-                                    </div>
-                                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-1 ms-14">{{ __('messages.individual_tickets_description') }}</p>
-                                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-1 ms-14" v-if="hasPassTicket" data-individual-tickets-pass-note>{{ __('messages.individual_tickets_off_for_passes') }}</p>
-                                    <p class="text-xs mt-1 ms-14" v-if="individualTicketsPlanLocked">
-                                        <button type="button" data-modal-open="upgrade-tickets" class="font-medium text-[var(--brand-blue)] hover:underline">{{ __('messages.ticket_see_pro') }}</button>
-                                    </p>
-                                    <input type="hidden" name="individual_tickets" :value="individualTicketsOn ? 1 : 0">
-
-                                    <!-- Individual Ticket Fields sub-toggle -->
-                                    <div v-show="individualTicketsOn" class="mt-3 ms-14">
-                                        <div class="flex items-center gap-3">
-                                            <label class="relative w-11 h-6 cursor-pointer flex-shrink-0">
-                                                <input id="individual_ticket_fields_checkbox" type="checkbox"
-                                                    v-model="event.individual_ticket_fields"
-                                                    class="sr-only peer">
-                                                <div class="w-11 h-6 bg-gray-300 dark:bg-gray-600 rounded-full peer-checked:bg-[var(--brand-button-bg)] transition-colors"></div>
-                                                <div class="absolute top-0.5 ltr:left-0.5 rtl:right-0.5 w-5 h-5 bg-white rounded-full shadow-md transition-transform duration-200 peer-checked:ltr:translate-x-5 peer-checked:rtl:-translate-x-5"></div>
-                                            </label>
-                                            <label for="individual_ticket_fields_checkbox" class="text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer">
-                                                {{ __('messages.individual_ticket_fields') }}
-                                            </label>
-                                        </div>
-                                        <p class="text-xs text-gray-500 dark:text-gray-400 mt-1 ms-14">{{ __('messages.individual_ticket_fields_description') }}</p>
-                                        <input type="hidden" name="individual_ticket_fields" :value="event.individual_ticket_fields ? 1 : 0">
-                                    </div>
-                                </div>
-
-                                <div class="mb-6" v-show="event.tickets_enabled">
-                                    <x-input-label for="terms_url" :value="__('messages.terms_url')" optional />
-                                    <x-text-input id="terms_url" name="terms_url" type="url" class="mt-1 block w-full"
-                                        :value="old('terms_url', $event->terms_url)"
-                                        v-model="event.terms_url" />
-                                    <x-input-error class="mt-2" :messages="$errors->get('terms_url')" />
-                                    <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                                        {{ __('messages.terms_url_help') }}
-                                    </p>
-                                </div>
-
-                                <div class="mb-6">
-                                    <x-input-label for="ticket_notes" v-show="event.tickets_enabled" :value="__('messages.ticket_notes')" optional />
-                                    <x-input-label for="ticket_notes" v-show="!event.tickets_enabled" :value="__('messages.registration_notes')" optional />
-                                    <textarea id="ticket_notes" name="ticket_notes" v-model="event.ticket_notes" rows="4" data-content-dir="{{ content_dir($role) }}"
-                                        class="html-editor mt-1 block w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm"></textarea>
-                                    <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ __('messages.ticket_notes_help') }}</p>
-                                    <x-link href="{{ marketing_url('/docs/creating-schedules#available-variables') }}" target="_blank" class="text-sm mt-1 inline-block">{{ __('messages.show_available_variables') }}</x-link>
-                                </div>
-
+                                    </template>
+                                    @endunless
+                                </event-checkout>
                                 </div>
 
                                 {{-- How sales run. Every switch here is off until somebody turns it on, so it comes
@@ -4396,73 +3318,10 @@
                                     <svg class="event-row-chevron" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
                                 </button>
                                 <div id="ticket-pane-sales_rules" v-show="activeTicketTab === 'sales_rules' && event.tickets_enabled" data-ticket-pane="sales_rules" class="event-subrow-body">
-                                <p class="event-hint mb-4">{{ __('messages.sales_dates_on_ticket_types', ['button' => __('messages.add_sales_dates')]) }}</p>
-
-                                <div v-show="event.tickets_enabled" class="mb-6">
-                                    <div class="flex items-center gap-3">
-                                        <label class="relative w-11 h-6 cursor-pointer flex-shrink-0">
-                                            <input id="sell_after_start_checkbox" type="checkbox"
-                                                v-model="event.sell_after_start"
-                                                class="sr-only peer">
-                                            <div class="w-11 h-6 bg-gray-300 dark:bg-gray-600 rounded-full peer-checked:bg-[var(--brand-button-bg)] transition-colors"></div>
-                                            <div class="absolute top-0.5 ltr:left-0.5 rtl:right-0.5 w-5 h-5 bg-white rounded-full shadow-md transition-transform duration-200 peer-checked:ltr:translate-x-5 peer-checked:rtl:-translate-x-5"></div>
-                                        </label>
-                                        <label for="sell_after_start_checkbox" class="text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer">
-                                            {{ __('messages.sell_after_start') }}
-                                        </label>
-                                    </div>
-                                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-1 ms-14">{{ __('messages.sell_after_start_help') }}</p>
-                                    <input type="hidden" name="sell_after_start" :value="event.sell_after_start ? 1 : 0">
-                                </div>
-
-                                <div v-show="event.tickets_enabled" class="mb-6">
-                                    <div class="flex items-center gap-3">
-                                        <label class="relative w-11 h-6 cursor-pointer flex-shrink-0">
-                                            <input id="show_unavailable_tickets_checkbox" type="checkbox"
-                                                v-model="event.show_unavailable_tickets"
-                                                class="sr-only peer">
-                                            <div class="w-11 h-6 bg-gray-300 dark:bg-gray-600 rounded-full peer-checked:bg-[var(--brand-button-bg)] transition-colors"></div>
-                                            <div class="absolute top-0.5 ltr:left-0.5 rtl:right-0.5 w-5 h-5 bg-white rounded-full shadow-md transition-transform duration-200 peer-checked:ltr:translate-x-5 peer-checked:rtl:-translate-x-5"></div>
-                                        </label>
-                                        <label for="show_unavailable_tickets_checkbox" class="text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer">
-                                            {{ __('messages.show_unavailable_tickets') }}
-                                        </label>
-                                    </div>
-                                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-1 ms-14">{{ __('messages.show_unavailable_tickets_help') }}</p>
-                                    <input type="hidden" name="show_unavailable_tickets" :value="event.show_unavailable_tickets ? 1 : 0">
-                                </div>
-
-                                <div v-if="hasLimitedPaidTickets" v-show="event.tickets_enabled">
-                                    <div class="mb-6">
-                                        <div class="flex items-center gap-3">
-                                            <label class="relative w-11 h-6 cursor-pointer flex-shrink-0">
-                                                <input id="expire_unpaid_tickets_checkbox" name="expire_unpaid_tickets_checkbox" type="checkbox"
-                                                    v-model="showExpireUnpaid"
-                                                    class="sr-only peer"
-                                                    @change="toggleExpireUnpaid">
-                                                <div class="w-11 h-6 bg-gray-300 dark:bg-gray-600 rounded-full peer-checked:bg-[var(--brand-button-bg)] transition-colors"></div>
-                                                <div class="absolute top-0.5 ltr:left-0.5 rtl:right-0.5 w-5 h-5 bg-white rounded-full shadow-md transition-transform duration-200 peer-checked:ltr:translate-x-5 peer-checked:rtl:-translate-x-5"></div>
-                                            </label>
-                                            <label for="expire_unpaid_tickets_checkbox" class="text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer">
-                                                {{ __('messages.expire_unpaid_tickets') }}
-                                            </label>
-                                        </div>
-                                        <p class="text-xs text-gray-500 dark:text-gray-400 mt-1 ms-14">{{ __('messages.expire_unpaid_tickets_help') }}</p>
-                                    </div>
-
-                                    <div class="mb-6" v-if="showExpireUnpaid">
-                                        <x-input-label for="expire_unpaid_tickets" :value="__('messages.after_number_of_hours')" />
-                                        <x-text-input id="expire_unpaid_tickets" name="expire_unpaid_tickets" type="number" class="mt-1 block w-full"
-                                            :value="old('expire_unpaid_tickets', $event->expire_unpaid_tickets)"
-                                            v-model="event.expire_unpaid_tickets"
-                                            autocomplete="off" />
-                                        <x-input-error class="mt-2" :messages="$errors->get('expire_unpaid_tickets')" />
-                                    </div>
-                                    <div v-else>
-                                        <input type="hidden" name="expire_unpaid_tickets" value="0"/>
-                                    </div>
-                                </div>
-
+                                {{-- The event's fields and whether unpaid tickets expire are the form's (the row's summary and
+                                     the presets read them); EventSalesRules.vue draws and edits them. --}}
+                                <event-sales-rules :event="event" v-model:show-expire-unpaid="showExpireUnpaid" :has-limited-paid-tickets="hasLimitedPaidTickets"
+                                    :setup="ticketRulesSetup.salesRules"></event-sales-rules>
                                 </div>
 
                                 <button type="button" class="event-subrow ticket-tab" data-tab="promo_codes" v-cloak v-show="event.tickets_enabled" @click="toggleTicketRow('promo_codes')"
@@ -4494,131 +3353,10 @@
                                     {{ __('messages.plan_gate_promo_body') }}
                                 </x-plan-gate>
                                 @else
-                                <div class="mb-6">
-                                    <div v-for="(promoCode, pcIndex) in promoCodes" :key="pcIndex" class="mt-4 p-4 border border-gray-300 dark:border-gray-700 rounded-lg">
-                                        <input type="hidden" v-bind:name="`promo_codes[${pcIndex}][id]`" :value="promoCode.id">
-
-                                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                                            <div>
-                                                <x-input-label :value="__('messages.promo_code')" class="text-xs" />
-                                                <x-text-input type="text" v-bind:name="`promo_codes[${pcIndex}][code]`" v-model="promoCode.code" class="mt-1 block w-full text-sm" required maxlength="50" style="text-transform: uppercase" />
-                                            </div>
-                                            <div>
-                                                <x-input-label :value="__('messages.discount_type')" class="text-xs" />
-                                                <select v-bind:name="`promo_codes[${pcIndex}][type]`" v-model="promoCode.type" class="mt-1 block w-full text-sm border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
-                                                    <option value="percentage">{{ __('messages.percentage') }}</option>
-                                                    <option value="fixed">{{ __('messages.fixed_amount') }}</option>
-                                                </select>
-                                            </div>
-                                        </div>
-
-                                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-3">
-                                            <div>
-                                                <x-input-label :value="__('messages.discount_value')" class="text-xs" />
-                                                {{-- Left to right: a number field writes its number from the left whatever the
-                                                     page's direction, and in Hebrew the sign at its end sat on it. --}}
-                                                <div class="relative mt-1" dir="ltr">
-                                                    <x-text-input type="number" step="0.01" min="0.01" v-bind:max="promoCode.type === 'percentage' ? 100 : undefined" v-bind:name="`promo_codes[${pcIndex}][value]`" v-model="promoCode.value" class="block w-full text-sm pe-14 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none" required />
-                                                    <span class="absolute inset-y-0 end-0 flex items-center pe-3 text-gray-400 text-sm">@{{ promoCode.type === 'percentage' ? '%' : event.ticket_currency_code }}</span>
-                                                </div>
-                                            </div>
-                                            <div>
-                                                <x-input-label :value="__('messages.max_uses')" class="text-xs" optional />
-                                                <x-text-input type="number" min="1" v-bind:name="`promo_codes[${pcIndex}][max_uses]`" v-model="promoCode.max_uses" class="mt-1 block w-full text-sm" :placeholder="__('messages.unlimited')" />
-                                            </div>
-                                        </div>
-
-                                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-3">
-                                            <div>
-                                                <x-input-label :value="__('messages.expires_at')" class="text-xs" optional />
-                                                <div class="flex items-center gap-2 mt-1">
-                                                    <input type="text"
-                                                        :class="'datepicker-promo-date flex-1 min-w-[110px] border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm text-sm'"
-                                                        :data-pc-index="pcIndex"
-                                                        :value="promoCode.expires_at_date"
-                                                        autocomplete="off" />
-                                                    <div class="relative w-28">
-                                                        <input type="text"
-                                                            class="promo-time-input w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm text-sm"
-                                                            :data-pc-index="pcIndex"
-                                                            v-typed-text="formatPartTime(promoCode.expires_at_time)"
-                                                            @focus="initPromoTimePickerOnFocus($event, pcIndex)"
-                                                            @change="onPromoTimeChange(pcIndex, $event)"
-                                                            autocomplete="off" placeholder="{{ __('messages.time') }}" />
-                                                        <div class="time-dropdown" :ref="'promo_time_dropdown_' + pcIndex"></div>
-                                                    </div>
-                                                </div>
-                                                <input type="hidden" v-bind:name="`promo_codes[${pcIndex}][expires_at]`" :value="promoCode.expires_at_date && promoCode.expires_at_time ? promoCode.expires_at_date + ' ' + promoCode.expires_at_time + ':00' : (promoCode.expires_at_date ? promoCode.expires_at_date + ' 23:59:00' : '')" />
-                                            </div>
-                                            <div class="flex items-end pb-1 gap-4">
-                                                <div class="flex items-center gap-3">
-                                                    <label class="relative w-11 h-6 cursor-pointer flex-shrink-0">
-                                                        <input type="checkbox" :checked="promoCode.is_active"
-                                                            @change="promoCode.is_active = $event.target.checked"
-                                                            class="sr-only peer">
-                                                        <div class="w-11 h-6 bg-gray-300 dark:bg-gray-600 rounded-full peer-checked:bg-[var(--brand-button-bg)] transition-colors"></div>
-                                                        <div class="absolute top-0.5 ltr:left-0.5 rtl:right-0.5 w-5 h-5 bg-white rounded-full shadow-md transition-transform duration-200 peer-checked:ltr:translate-x-5 peer-checked:rtl:-translate-x-5"></div>
-                                                    </label>
-                                                    <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ __('messages.active') }}</span>
-                                                </div>
-                                                <input type="hidden" v-bind:name="`promo_codes[${pcIndex}][is_active]`" :value="promoCode.is_active ? 1 : 0">
-                                                <span v-if="promoCode.times_used > 0" class="text-xs text-gray-500 dark:text-gray-400">
-                                                    {{ __('messages.times_used') }}: @{{ promoCode.times_used }}
-                                                </span>
-                                            </div>
-                                        </div>
-
-                                        <div class="mt-3" v-if="tickets.length > 1 && !(isInvoiceNinjaPaymentLink && event.payment_method === 'invoiceninja')">
-                                            <x-input-label :value="__('messages.applies_to')" class="text-xs" />
-                                            <div class="mt-1 flex items-center gap-3">
-                                                <label class="flex items-center gap-1 text-sm text-gray-700 dark:text-gray-300 cursor-pointer">
-                                                    <input type="radio" :name="`promo_ticket_mode_${pcIndex}`" value="all" :checked="!promoCode.ticket_ids || promoCode.ticket_ids.length === 0" @change="promoCode.ticket_ids = []" class="text-[var(--brand-blue)] focus:ring-[var(--brand-blue)]">
-                                                    {{ __('messages.all_tickets') }}
-                                                </label>
-                                                <label class="flex items-center gap-1 text-sm text-gray-700 dark:text-gray-300 cursor-pointer">
-                                                    <input type="radio" :name="`promo_ticket_mode_${pcIndex}`" value="specific" :checked="promoCode.ticket_ids && promoCode.ticket_ids.length > 0" @change="promoCode.ticket_ids = promoCode.ticket_ids && promoCode.ticket_ids.length > 0 ? promoCode.ticket_ids : [tickets[0]?.id]" class="text-[var(--brand-blue)] focus:ring-[var(--brand-blue)]">
-                                                    {{ __('messages.specific_tickets') }}
-                                                </label>
-                                            </div>
-                                            <div v-if="promoCode.ticket_ids && promoCode.ticket_ids.length > 0" class="mt-2 ms-6 space-y-1">
-                                                <label v-for="ticket in tickets" :key="ticket.uid" class="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-400 cursor-pointer">
-                                                    <input type="checkbox" :value="ticket.id" v-model="promoCode.ticket_ids" class="h-4 w-4 text-[var(--brand-blue)] focus:ring-[var(--brand-blue)] border-gray-300 rounded">
-                                                    <span v-text="ticket.type || '{{ __('messages.ticket') }}'"></span>
-                                                </label>
-                                            </div>
-                                            <input type="hidden" v-bind:name="`promo_codes[${pcIndex}][ticket_ids]`" :value="JSON.stringify(promoCode.ticket_ids || [])">
-                                        </div>
-
-                                        <div class="mt-3 flex items-center gap-1.5">
-                                            <template v-if="promoCode.code && promoLinkBaseUrl">
-                                                <span class="text-xs text-gray-500 dark:text-gray-400 flex-none">{{ __('messages.promo_share_link') }}</span>
-                                                <div class="flex items-center gap-1 min-w-0 w-fit">
-                                                    <a :href="promoLinkBaseUrl + '?promo=' + promoCode.code.trim().toUpperCase()"
-                                                       target="_blank"
-                                                       class="text-xs text-gray-500 dark:text-gray-400 hover:text-[var(--brand-blue)] truncate flex-shrink"
-                                                       :title="promoLinkBaseUrl + '?promo=' + promoCode.code.trim().toUpperCase()">@{{ (promoLinkBaseUrl + '?promo=' + promoCode.code.trim().toUpperCase()).replace(/^https?:\/\//, '') }}</a>
-                                                    <button type="button" @click="copyPromoLink(promoCode)" class="inline-flex items-center justify-center flex-shrink-0 text-gray-400 hover:text-[var(--brand-blue)] transition-colors" :title="promoCode._copied ? '{{ __('messages.copied') }}' : '{{ __('messages.copy_link') }}'">
-                                                        <svg v-if="!promoCode._copied" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-4 h-4">
-                                                            <path stroke-linecap="round" stroke-linejoin="round" d="M15.666 3.888A2.25 2.25 0 0 0 13.5 2.25h-3c-1.03 0-1.9.693-2.166 1.638m7.332 0c.055.194.084.4.084.612v0a.75.75 0 0 1-.75.75H9.75a.75.75 0 0 1-.75-.75v0c0-.212.03-.418.084-.612m7.332 0c.646.049 1.288.11 1.927.184 1.1.128 1.907 1.077 1.907 2.185V19.5a2.25 2.25 0 0 1-2.25 2.25H6.75A2.25 2.25 0 0 1 4.5 19.5V6.257c0-1.108.806-2.057 1.907-2.185a48.208 48.208 0 0 1 1.927-.184" />
-                                                        </svg>
-                                                        <svg v-else xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-4 h-4 text-green-500">
-                                                            <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" />
-                                                        </svg>
-                                                    </button>
-                                                </div>
-                                            </template>
-                                            <button type="button" @click="removePromoCode(pcIndex)" class="ms-auto text-red-600 hover:text-red-800 dark:text-red-400 text-sm flex-shrink-0">
-                                                {{ __('messages.remove') }}
-                                            </button>
-                                        </div>
-                                    </div>
-
-                                    <button type="button" @click="addPromoCode"
-                                        v-show="!(isInvoiceNinjaPaymentLink && event.payment_method === 'invoiceninja' && promoCodes.length >= 1)"
-                                        class="mt-2 text-sm text-[var(--brand-blue)] hover:text-[var(--brand-blue-dark)]">
-                                        + {{ __('messages.add_promo_code') }}
-                                    </button>
-                                </div>
+                                {{-- The codes are the form's (promoCodes: the row's summary, the presets and the save read
+                                     them); EventPromoCodes.vue draws and edits them. --}}
+                                <event-promo-codes ref="promoCodesEditor" :promo-codes="promoCodes" :tickets="tickets" :currency-code="event.ticket_currency_code"
+                                    :invoice-ninja-link="isInvoiceNinjaPaymentLink && event.payment_method === 'invoiceninja'" :setup="ticketExtrasSetup.promoCodes"></event-promo-codes>
                                 @endif
                                 </div>
 
@@ -4652,86 +3390,9 @@
                                     @else
                                     <p class="text-xs text-gray-500 dark:text-gray-400 mb-4">{{ __('messages.add_ons_help') }}</p>
 
-                                    <div v-for="(addon, aIndex) in addons" :key="addon._key" class="mb-4 p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
-                                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                                            <div>
-                                                <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ __('messages.name') }}</label>
-                                                <input type="text" v-model="addon.type" :name="`addons[${aIndex}][type]`" required
-                                                    class="w-full rounded-lg border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 shadow-sm focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] text-sm">
-                                            </div>
-                                            <div>
-                                                <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ __('messages.price') }}</label>
-                                                <input type="number" v-model="addon.price" :name="`addons[${aIndex}][price]`" step="0.01" min="0"
-                                                    class="w-full rounded-lg border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 shadow-sm focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] text-sm">
-                                            </div>
-                                            <div>
-                                                <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ __('messages.quantity') }}</label>
-                                                <input type="number" v-model="addon.quantity" :name="`addons[${aIndex}][quantity]`" min="0" :placeholder="'{{ __('messages.unlimited') }}'"
-                                                    class="w-full rounded-lg border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 shadow-sm focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] text-sm">
-                                            </div>
-                                        </div>
-                                        <div class="mt-3">
-                                            <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ __('messages.description') }}</label>
-                                            <textarea v-model="addon.description" :name="`addons[${aIndex}][description]`" rows="2"
-                                                class="w-full rounded-lg border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 shadow-sm focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] text-sm"></textarea>
-                                        </div>
-                                        <div class="mt-3">
-                                            <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ __('messages.url') }}</label>
-                                            <input type="url" v-model="addon.url" :name="`addons[${aIndex}][url]`" placeholder="https://..."
-                                                class="w-full rounded-lg border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 shadow-sm focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] text-sm" />
-                                        </div>
-                                        <div class="mt-3">
-                                            <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{{ __('messages.image') }}</label>
-                                            <div v-if="addon.image_url" class="mb-2 relative inline-block">
-                                                <img :src="addon.image_url" :alt="addon.type" style="max-height: 80px" class="rounded-lg border border-gray-200 dark:border-gray-600" />
-                                                <button type="button" @click="removeAddonImage(aIndex)" style="width: 20px; height: 20px; min-width: 20px; min-height: 20px;" class="absolute -top-2 -right-2 bg-red-500 hover:bg-red-600 text-white rounded-full flex items-center justify-center">
-                                                    <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
-                                                </button>
-                                            </div>
-                                            <div v-if="!addon.image_url">
-                                                <button type="button" @click="(Array.isArray($refs['addon_image_' + aIndex]) ? $refs['addon_image_' + aIndex][0] : $refs['addon_image_' + aIndex]).click()"
-                                                    class="inline-flex items-center px-3 py-1.5 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 text-sm font-medium rounded-lg transition-colors border border-gray-300 dark:border-gray-600">
-                                                    <svg class="w-4 h-4 ltr:mr-1.5 rtl:ml-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
-                                                    </svg>
-                                                    {{ __('messages.choose_file') }}
-                                                </button>
-                                            </div>
-                                            <input type="file" :ref="'addon_image_' + aIndex"
-                                                accept="image/png, image/jpeg, image/gif, image/webp" class="hidden"
-                                                @change="onAddonFileChange(aIndex, $event)" />
-                                            <input type="hidden" v-if="addon.image_url && addon.image_url.startsWith('data:')" :name="`addon_image_data[${aIndex}]`" :value="addon.image_url">
-                                            <input type="hidden" :name="`addons[${aIndex}][remove_image]`" :value="addon.remove_image ? 1 : 0" />
-                                        </div>
-                                        <div v-if="addon.max_per_order !== null && addon.max_per_order !== undefined" class="mt-3">
-                                            <x-input-label :value="__('messages.max_per_order')" />
-                                            <div class="mt-2 p-3 border border-gray-200 dark:border-gray-600 rounded-lg">
-                                                <x-text-input type="number" min="1" step="1" v-model.number="addon.max_per_order" class="block w-full sm:w-48" />
-                                                <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ __('messages.max_per_order_help') }}</p>
-                                                <div class="mt-2 flex justify-end">
-                                                    <button type="button" @click="removeAddonMaxPerOrder(aIndex)" class="text-red-600 hover:text-red-800 dark:text-red-400 text-sm">
-                                                        {{ __('messages.remove') }}
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <input type="hidden" :name="`addons[${aIndex}][max_per_order]`" :value="(addon.max_per_order === null || addon.max_per_order === undefined || addon.max_per_order === '') ? '' : addon.max_per_order">
-                                        <div class="mt-2 flex justify-between items-center">
-                                            <input type="hidden" :name="`addons[${aIndex}][id]`" :value="addon.id">
-                                            <button type="button" @click="addAddonMaxPerOrder(aIndex)" class="text-sm text-[var(--brand-blue)] hover:text-[var(--brand-blue-dark)]" v-if="addon.max_per_order === null || addon.max_per_order === undefined">
-                                                + {{ __('messages.add_limit') }}
-                                            </button>
-                                            <div v-else></div>
-                                            <button type="button" @click="removeAddon(aIndex)" class="text-red-600 hover:text-red-800 dark:text-red-400 text-sm">
-                                                {{ __('messages.remove') }}
-                                            </button>
-                                        </div>
-                                    </div>
-
-                                    <button type="button" @click="addAddon"
-                                        class="mt-2 text-sm text-[var(--brand-blue)] hover:text-[var(--brand-blue-dark)]">
-                                        + {{ __('messages.add_add_on') }}
-                                    </button>
+                                    {{-- The add-ons are the form's (addons: the row's summary, the presets, the save bar and
+                                         the save read them); EventAddons.vue draws and edits them. --}}
+                                    <event-addons :addons="addons" :setup="ticketExtrasSetup.addons"></event-addons>
                                     @endif
                                 </div>
 
@@ -4825,224 +3486,14 @@
                         <p class="event-hint">{{ __('messages.participants_help') }}@if (! empty($participantBookingLinks) || collect($members ?? [])->contains(fn ($m) => ! empty($m['is_booking']))) {{ __('messages.participant_booking_form_hint') }}@endif</p>
 
                         <div>
-                            <div v-cloak v-if="selectedMembers && selectedMembers.length > 0" class="event-list">
-                                <div v-for="member in selectedMembers" :key="member.id" class="event-list-row">
-                                    <input type="hidden" v-bind:name="'members[' + member.id + '][email]'" v-bind:value="member.email" />
-                                    <input type="hidden" v-bind:name="'members[' + member.id + '][phone]'" v-bind:value="member.phone" />
-                                    <div v-show="editMemberId === member.id" class="w-full">
-                                        <div class="event-grid2">
-                                            <div>
-                                                <x-input-label :value="__('messages.name')" />
-                                                <x-text-input v-bind:id="'edit_member_name_' + member.id"
-                                                    v-bind:name="'members[' + member.id + '][name]'" type="text" class="mt-1 block w-full"
-                                                    v-model="selectedMembers.find(m => m.id === member.id).name" v-bind:required="editMemberId === member.id"
-                                                    @keydown.enter.prevent="editMember()" autocomplete="off" />
-                                            </div>
-                                            <div v-if="! isBookingKey(member.id)">
-                                                <x-input-label :value="__('messages.email')" optional />
-                                                <x-text-input v-bind:id="'edit_member_email_' + member.id"
-                                                    v-bind:name="'members[' + member.id + '][email]'" type="email" class="mt-1 block w-full"
-                                                    v-model="selectedMembers.find(m => m.id === member.id).email" @keydown.enter.prevent="editMember()" autocomplete="off" />
-                                            </div>
-                                            <div v-show="! isBookingKey(member.id)">
-                                                <x-input-label :value="__('messages.phone_number')" optional />
-                                                <input type="tel" :id="'edit_member_phone_' + member.id" class="mt-1 block w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm"
-                                                    @keydown.enter.prevent="editMember()" autocomplete="off" />
-                                            </div>
-                                            <div>
-                                                <x-input-label :value="__('messages.youtube_video_url')" optional />
-                                                <x-text-input v-bind:id="'edit_member_youtube_url_' + member.id"
-                                                    v-bind:name="'members[' + member.id + '][youtube_url]'" type="url" class="mt-1 block w-full"
-                                                    v-model="selectedMembers.find(m => m.id === member.id).youtube_url" @keydown.enter.prevent="editMember()" autocomplete="off" />
-                                            </div>
-                                        </div>
-                                        <div class="mt-3 flex items-center gap-3">
-                                            <button type="button" class="event-link event-link-quiet" @click="cancelEditMember()">{{ __('messages.cancel') }}</button>
-                                            <x-secondary-button @click="editMember()">{{ __('messages.done') }}</x-secondary-button>
-                                        </div>
-                                    </div>
-                                    <div v-show="editMemberId !== member.id" class="flex items-center gap-3 w-full min-w-0">
-                                        <span class="event-avatar" aria-hidden="true" v-text="(member.name || '?').trim().charAt(0).toUpperCase()"></span>
-                                        <div class="min-w-0 flex-1">
-                                            <div class="event-list-name truncate">
-                                                <a v-if="member.url" :href="member.url" target="_blank" class="hover:underline">@{{ member.name }}</a>
-                                                <template v-else>@{{ member.name }}</template>
-                                                <span class="event-chip" v-if="roleIsTalent && member.id === roleEncodedId">{{ __('messages.this_schedule') }}</span>
-                                            </div>
-                                            {{-- This schedule's private booking details about them (the Participants tab),
-                                                 in a new tab so the event's unsaved edits stay where they are. --}}
-                                            <div class="event-list-sub" v-if="participantBookingLinks[member.id]">
-                                                <a :href="participantBookingLinks[member.id].url" target="_blank" class="event-link">{{ __('messages.participant_booking_details') }}</a>
-                                                <template v-if="participantBookingLinks[member.id].files > 0">
-                                                    <span aria-hidden="true"> &middot; </span>
-                                                    <a :href="participantBookingLinks[member.id].url + '#participant-items-app'" target="_blank" class="event-link" v-text="participantBookingLinks[member.id].filesLabel"></a>
-                                                </template>
-                                            </div>
-                                            <div class="event-list-sub truncate" v-if="! (roleIsTalent && member.id === roleEncodedId) && (member.email || member.phone || member.youtube_url)">
-                                                <a v-if="member.email" :href="'mailto:' + member.email" class="hover:underline">@{{ member.email }}</a>
-                                                <template v-else-if="member.phone">@{{ member.phone }}</template>
-                                                <template v-if="member.youtube_url"><span v-if="member.email || member.phone" aria-hidden="true"> &middot; </span><a :href="member.youtube_url" target="_blank" class="hover:underline">{{ __('messages.video_link') }}</a></template>
-                                            </div>
-                                            <div v-if="((member.id && member.id.toString().startsWith('new_')) || (!member.user_id)) && ((member.email && isHosted) || (member.phone && smsConfigured))" class="mt-1.5">
-                                                <div class="flex items-center">
-                                                    <template v-if="member.email && isHosted">
-                                                        <input type="checkbox" :id="'send_email_to_member_' + member.id" :name="'send_email_to_members[' + member.email + ']'" v-model="sendEmailToMembers[member.email]"
-                                                            class="h-4 w-4 text-[var(--brand-blue)] focus:ring-[var(--brand-blue)] border-gray-300 rounded">
-                                                        <label :for="'send_email_to_member_' + member.id" class="ms-2 block text-sm text-gray-700 dark:text-gray-300">{{ __('messages.send_email_to_notify_them') }}</label>
-                                                    </template>
-                                                    <template v-else-if="member.phone && smsConfigured && ! String(member.phone).trim().startsWith('+1')">
-                                                        <input type="checkbox" :id="'send_sms_to_member_' + member.id" :name="'send_sms_to_members[' + member.phone + ']'" v-model="sendSmsToMembers[member.phone]"
-                                                            class="h-4 w-4 text-[var(--brand-blue)] focus:ring-[var(--brand-blue)] border-gray-300 rounded">
-                                                        <label :for="'send_sms_to_member_' + member.id" class="ms-2 block text-sm text-gray-700 dark:text-gray-300">{{ __('messages.send_sms_to_notify_them') }}</label>
-                                                    </template>
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <div class="event-list-actions">
-                                            @unless ($addingPerformersOff)
-                                            <button v-if="!member.user_id" @click="editMember(member)" type="button" class="event-link">{{ __('messages.edit') }}</button>
-                                            @endunless
-                                            <button v-if="!(roleIsTalent && member.id === roleEncodedId)" @click="removeMember(member)" type="button" class="event-link is-danger">{{ __('messages.remove') }}</button>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
+                            <event-lineup ref="lineupEditor" :selected-members="selectedMembers" :setup="lineupSetup" :role-is-talent="roleIsTalent" :role-encoded-id="roleEncodedId" :is-hosted="isHosted" :sms-configured="smsConfigured" @changed="markTabDirty('section-participants')"></event-lineup>
 
                             {{-- Remove-only while the owning schedule has adding performers off: the ones
                                  already on the event can be taken off, and nothing adds one. Left out on
-                                 the server, so the phone field below is never there to be wired. --}}
+                                 the server (LineupEditor: addingOff), so the phone field is never there to be wired. --}}
                             @if ($addingPerformersOff)
                             <p id="performers-adding-off" class="event-hint mt-3">{{ __('messages.performers_adding_off') }}</p>
-                            @else
-                            <div v-cloak v-if="!showMemberTypeRadio" class="mt-3">
-                                <button type="button" @click="showAddMemberForm" class="event-link">+ {{ __('messages.add_participant') }}</button>
-                            </div>
                             @endif
-
-                            @unless ($addingPerformersOff)
-
-                            {{-- v-show, never v-if: the phone field inside is wired once on load. Disabled while it
-                                 is closed, so what it holds is never validated when the event is saved. --}}
-                            <fieldset v-cloak v-show="showMemberTypeRadio" :disabled="! showMemberTypeRadio" class="event-fieldset event-add-box">
-                                <div v-if="memberType === 'use_existing' && filteredMembers.length > 0">
-                                    <div class="flex items-center justify-between gap-3">
-                                        <label :for="memberPickerIsSearch ? 'member_combobox' : 'selected_member'" class="block font-medium text-sm text-gray-700 dark:text-gray-300">{{ __('messages.your_schedules') }}</label>
-                                        <button type="button" class="event-link" @click="memberType = 'create_new'">{{ __('messages.someone_new') }}</button>
-                                    </div>
-                                    {{-- A short list is a native dropdown, the better control on a phone. Past
-                                         15 schedules (memberPickerSearchFrom) it is a search box over the same list,
-                                         browsable while empty. The count is the list as the page was drawn, never
-                                         what is left to pick, or the control would change under the person
-                                         picking. Bookings not on an event yet (the Participants tab) are their
-                                         own group. --}}
-                                    <select v-if="! memberPickerIsSearch" v-model="selectedMember" @change="addExistingMember" id="selected_member" class="mt-1 block w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
-                                        <option value="" disabled selected>{{ __('messages.please_select') }}</option>
-                                        <option v-for="member in filteredPeople" :key="member.id" :value="member">
-                                            @{{ member.name }} <template v-if="member.email">(@{{ member.email }})</template>
-                                        </option>
-                                        <optgroup v-if="filteredBookings.length" label="{{ __('messages.participant_booking_not_on_event') }}">
-                                            <option v-for="member in filteredBookings" :key="member.id" :value="member">@{{ member.name }}</option>
-                                        </optgroup>
-                                    </select>
-                                    <div v-else class="member-combobox">
-                                        <input id="member_combobox" type="text" role="combobox" aria-autocomplete="list" autocomplete="off" data-no-dirty
-                                            :aria-expanded="memberComboOpen && memberComboShown.length ? 'true' : 'false'" aria-controls="member_combobox_list"
-                                            :aria-activedescendant="memberComboActive >= 0 ? 'member_combo_opt_' + memberComboActive : null"
-                                            v-model="memberComboQuery" placeholder="{{ __('messages.search') }}"
-                                            @focus="memberComboOpen = true" @click="memberComboOpen = true" @input="memberComboInput"
-                                            @keydown.down.prevent="memberComboMove(1)" @keydown.up.prevent="memberComboMove(-1)"
-                                            @keydown.enter.prevent="memberComboEnter" @keydown.escape.prevent="memberComboEscape"
-                                            @blur="memberComboOpen = false"
-                                            class="mt-1 block w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
-                                        <ul id="member_combobox_list" role="listbox" class="member-combobox-list" v-show="memberComboOpen && memberComboShown.length" aria-label="{{ __('messages.your_schedules') }}">
-                                            <li v-for="(member, index) in memberComboShown" :key="member.id" :id="'member_combo_opt_' + index" role="option"
-                                                :aria-selected="index === memberComboActive ? 'true' : 'false'"
-                                                :class="{ 'is-active': index === memberComboActive }"
-                                                @mousedown.prevent="memberComboPick(member)">
-                                                <bdi v-text="member.name"></bdi>
-                                                <span v-if="member.is_booking" class="event-chip">{{ __('messages.participant_booking_not_on_event') }}</span>
-                                            </li>
-                                        </ul>
-                                        <p class="event-hint mt-1" v-if="memberComboOpen && memberComboQuery && ! memberComboMatches.length">{{ __('messages.no_results_found') }}</p>
-                                        <p class="event-hint mt-1" v-if="memberComboOpen && memberComboMore > 0" v-text="memberComboMoreText"></p>
-                                    </div>
-                                    <div class="mt-3" v-if="selectedMembers.length > 0">
-                                        <button type="button" class="event-link event-link-quiet" @click="cancelAddMember">{{ __('messages.cancel') }}</button>
-                                    </div>
-                                </div>
-
-                                <div v-show="memberType === 'create_new' || filteredMembers.length === 0">
-                                    <div class="event-grid2">
-                                        <div>
-                                            <div class="flex items-center justify-between gap-3">
-                                                <x-input-label for="member_name" :value="__('messages.name')" />
-                                            </div>
-                                            <x-text-input id="member_name" @keydown.enter.prevent="addMember"
-                                                v-model="memberName" type="text" class="mt-1 block w-full" :required="false" autocomplete="off" />
-                                        </div>
-                                        <div>
-                                            <div class="flex items-center justify-between gap-3">
-                                                <x-input-label for="member_email" :value="__('messages.email')" optional />
-                                                <button type="button" class="event-link" v-if="filteredMembers.length > 0" @click="memberType = 'use_existing'">{{ __('messages.pick_from_your_schedules') }}</button>
-                                            </div>
-                                            <x-text-input id="member_email" type="email" class="mt-1 block w-full"
-                                                @keydown.enter.prevent="addMember" @blur="searchMembers" v-model="memberEmail" autocomplete="off" />
-                                            <x-input-error class="mt-2" :messages="$errors->get('member_email')" />
-                                        </div>
-                                    </div>
-                                    <div class="event-links" v-if="! memberMoreOpen && ! memberYoutubeUrl">
-                                        <button type="button" class="event-link" @click="memberMoreOpen = true">+ {{ __('messages.phone_or_video_link') }}</button>
-                                    </div>
-                                    <div class="event-grid2 mt-3" v-show="memberMoreOpen || memberYoutubeUrl">
-                                        <div>
-                                            <x-input-label for="member_phone_input" :value="__('messages.phone_number')" optional />
-                                            <input type="hidden" v-model="memberPhone">
-                                            <input type="tel" id="member_phone_input" ref="memberPhoneInput" class="mt-1 block w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm"
-                                                @keydown.enter.prevent="addMember" autocomplete="off" />
-                                        </div>
-                                        <div>
-                                            <x-input-label for="member_youtube_url" :value="__('messages.youtube_video_url')" optional />
-                                            <x-text-input id="member_youtube_url" @keydown.enter.prevent="addMember"
-                                                v-model="memberYoutubeUrl" type="url" class="mt-1 block w-full" autocomplete="off" />
-                                        </div>
-                                    </div>
-
-                                    <div v-if="(memberEmail && isHosted) || (memberPhone && smsConfigured)" class="mt-3">
-                                        <div class="flex items-center">
-                                            <template v-if="memberEmail && isHosted">
-                                                <input id="send_email_to_new_member" type="checkbox" v-model="sendEmailToNewMember"
-                                                    class="h-4 w-4 text-[var(--brand-blue)] focus:ring-[var(--brand-blue)] border-gray-300 rounded">
-                                                <label for="send_email_to_new_member" class="ms-2 block text-sm text-gray-700 dark:text-gray-300">{{ __('messages.send_email_to_notify_them') }}</label>
-                                            </template>
-                                            <template v-else-if="memberPhone && smsConfigured">
-                                                <input id="send_sms_to_new_member" type="checkbox" v-model="sendSmsToNewMember"
-                                                    class="h-4 w-4 text-[var(--brand-blue)] focus:ring-[var(--brand-blue)] border-gray-300 rounded">
-                                                <label for="send_sms_to_new_member" class="ms-2 block text-sm text-gray-700 dark:text-gray-300">{{ __('messages.send_sms_to_notify_them') }}</label>
-                                            </template>
-                                        </div>
-                                    </div>
-
-                                    <div v-if="memberSearchResults.length" class="mt-3">
-                                        <p class="event-group-label">{{ __('messages.matching_schedules') }}</p>
-                                        <div class="event-list">
-                                            <div v-for="member in memberSearchResults" :key="member.id" class="event-list-row is-centered">
-                                                <span class="event-avatar" aria-hidden="true" v-text="(member.name || '?').trim().charAt(0).toUpperCase()"></span>
-                                                <div class="min-w-0 flex-1">
-                                                    <div class="event-list-name truncate"><a :href="member.url" target="_blank" class="hover:underline">@{{ member.name }}</a></div>
-                                                    <div class="event-list-sub truncate" v-if="member.email">@{{ member.email }}</div>
-                                                </div>
-                                                <x-secondary-button type="button" @click="selectMember(member)">{{ __('messages.select') }}</x-secondary-button>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <div class="mt-4 flex items-center gap-3">
-                                        <button v-if="selectedMembers.length > 0" type="button" class="event-link event-link-quiet" @click="cancelAddMember">{{ __('messages.cancel') }}</button>
-                                        <x-secondary-button id="add-member-btn" @click="addMember">{{ __('messages.add') }}</x-secondary-button>
-                                    </div>
-                                </div>
-                            </fieldset>
-                            @endunless
                         </div>
                     </div>
                 </div>
@@ -5065,7 +3516,7 @@
                     </svg>
                 </button>
                 <div id="section-agenda" class="section-content lg:mt-0">
-                    <div class="{{ $tabCol }} {{ auth()->check() && auth()->user()->isRtl() ? 'rtl' : '' }}">
+                    <div class="{{ $tabCol }} {{ viewer_is_rtl() ? 'rtl' : '' }}">
                         <div class="event-tab-title">
                             <h2 class="section-heading-name text-lg font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2">
                             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-6 h-6">
@@ -5373,16 +3824,16 @@
                             $ownPlaces = $event->exists ? $event->roles->filter(fn ($r) => ($r->isVenue() || $r->isTalent()) && $r->id !== $role->id) : collect();
                             $ownPlaceIds = $ownPlaces->pluck('id')->all();
                             $ownPlaceNames = $ownPlaces->filter(fn ($r) => $r->pivot->is_accepted)->pluck('name')->all();
-                            $listSchedules = $schedules->reject(fn ($s) => in_array($s->id, $ownPlaceIds));
+                            [$listSchedules, $autoListedNames] = \App\View\Events\AlsoListOn::schedules($event, $schedules, $ownPlaceIds);
                             $scheduleGroups = array_filter([
                                 ['label' => null, 'items' => $listSchedules->filter(fn ($s) => ($s->pivot->level ?? null) !== 'follower')],
                                 ['label' => __('messages.schedules_you_follow'), 'items' => $listSchedules->filter(fn ($s) => ($s->pivot->level ?? null) === 'follower')],
                             ], fn ($g) => $g['items']->count() > 0);
                         @endphp
-                        @if ($listSchedules->count() > 0)
+                        @if ($listSchedules->count() > 0 || $autoListedNames)
                         <x-input-label :value="__('messages.also_list_on')" />
                         {{-- v-pre: schedule names, some of them other people's, inside the Vue mount. --}}
-                        <p class="event-hint">{{ __('messages.also_list_on_help') }}@if ($ownPlaceNames) <span v-pre>{{ __('messages.already_listed_through', ['names' => implode(', ', $ownPlaceNames)]) }}</span>@endif</p>
+                        <p class="event-hint">{{ __('messages.also_list_on_help') }}@if ($ownPlaceNames) <span v-pre>{{ __('messages.already_listed_through', ['names' => implode(', ', $ownPlaceNames)]) }}</span>@endif @if ($autoListedNames) <span v-pre data-auto-listed>{{ __('messages.listed_automatically_on', ['names' => implode(', ', $autoListedNames)]) }}</span>@endif</p>
                         <div>
                             {{-- Marks this section as rendered, so SaveEvent can tell an unticked box
                                  from a save that never showed the section (API, importers, calendar
@@ -5406,7 +3857,7 @@
                                 }
                             @endphp
                             <div>
-                                <div class="flex items-center h-6">
+                                <div class="flex items-center h-6">@if (old('curators_shown_ticked') !== null ? in_array((string) $schedule->encodeId(), (array) old('curators_shown_ticked'), true) : $isScheduleChecked)<input type="hidden" name="curators_shown_ticked[]" value="{{ $schedule->encodeId() }}">@endif
                                     <input type="checkbox"
                                            id="curator_{{ $schedule->encodeId() }}"
                                            name="curators[]"
@@ -6188,8 +4639,7 @@
   @php
     $scriptSafe = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_PARTIAL_OUTPUT_ON_ERROR;
     $eventNameNow = old('name', $event->name ?? '');
-    $passGroupOptions = $role->groups->map(fn ($g) => ['id' => \App\Utils\UrlUtils::encodeId($g->id), 'name' => $g->name])->values()->all();
-    $passEventOptions = $role->events()->whereNotNull('events.starts_at')->orderBy('events.starts_at', 'desc')->limit(200)->get()->map(fn ($e) => ['id' => \App\Utils\UrlUtils::encodeId($e->id), 'name' => $e->name])->unique('id')->values()->all();
+    $ticketTypesSetup = $ticketTypes->setup(count($ticketsNow));
   @endphp
         @php
         // Encoded coverage (group / event ids) per existing ticket, so the
@@ -6205,7 +4655,7 @@
      what the inline code read. A module is deferred, so this runs before it wherever it sits. --}}
 @php
     $pollsEditor = new \App\View\Events\PollsEditor($event, $subdomain);
-    $sponsorsEditor = new \App\View\Events\SponsorsEditor($event, $role);
+    $sponsorsEditor = new \App\View\Events\SponsorsEditor($event, $role, $refusedPost);
 @endphp
 <script {!! nonce_attr() !!}>
   window.EventEditConfig = {
@@ -6220,13 +4670,9 @@
 @endif
     // The form's main script (the createApp block).
     t: {
-      free: @json(__('messages.free')),
-      tickets_capacity_line: @json(__('messages.tickets_capacity_line')),
       gallery_unsaved_event: @json(__('messages.gallery_unsaved_event')),
       gallery_recurring_hint: @json(__('messages.gallery_recurring_hint')),
       gallery_finishing: @json(__('messages.gallery_finishing')),
-      sold_reserved: @json(__('messages.sold_reserved')),
-      seating_seats: @json(__('messages.seating_seats')),
       something_went_wrong: @json(__('messages.something_went_wrong')),
       are_you_sure: @json(__('messages.are_you_sure')),
       failed_to_delete_image: @json(__('messages.failed_to_delete_image')),
@@ -6244,19 +4690,9 @@
       notify_interested_only: @json(__('messages.notify_interested_only')),
       event_changed_date_label: @json(__('messages.event_changed_date_label')),
       event_changed_location_label: @json(__('messages.event_changed_location_label')),
-      pass_type_visit_pass_help: @json(__('messages.pass_type_visit_pass_help')),
-      pass_type_membership_help: @json(__('messages.pass_type_membership_help')),
-      pass_type_festival_help: @json(__('messages.pass_type_festival_help')),
-      pass_type_season_help: @json(__('messages.pass_type_season_help')),
-      pass_cancel_hours_before: @json(__('messages.pass_cancel_hours_before')),
       save_event_first: @json(__('messages.save_event_first')),
-      seating_bands_unmapped: @json(__('messages.seating_bands_unmapped')),
-      installments_does_not_fit: @json(__('messages.installments_does_not_fit')),
-      installment_preview: @json(__('messages.installment_preview')),
-      due_today: @json(__('messages.due_today')),
       boost_requires_name_and_date: @json(__('messages.boost_requires_name_and_date')),
       boost_past_event: @json(__('messages.boost_past_event')),
-      participant_picker_narrow: @json(__('messages.participant_picker_narrow')),
       confirm_remove_microsoft_calendar: @json(__('messages.confirm_remove_microsoft_calendar')),
       confirm_remove_google_calendar: @json(__('messages.confirm_remove_google_calendar')),
       searching: @json(__('messages.searching')),
@@ -6308,7 +4744,7 @@
     donation_custom: @json(! $canSeeTicketData || $event->donation_custom === null || (bool) $event->donation_custom),
     donation_line: @json($canSeeTicketData ? $event->donation_line : null),
     ticketFieldsTyped: @json((object) $ticketFieldsTyped),
-    gatewayCapabilities: @json($gatewayCapabilities),
+    ticketPaymentSetup: @json($ticketPayment->setup()),
     initiallyHidden: @json($event->exists && ($event->is_draft || $event->is_private)),
     showMoreSections: @json(! $isFirstEventRun),
     aboutOpen: @json($aboutOpenOnLoad),
@@ -6351,7 +4787,6 @@
     get presetSaveDefault() { return @json($presetSaveDefault); },
     savedTicketMode: @json($event->exists && $event->tickets_enabled ? 'tickets' : ($event->exists && $event->rsvp_enabled ? 'rsvp' : 'external')),
     savedTicketTypes: @json($event->exists && $canSeeTicketData ? $event->tickets->count() : 0),
-    ticketsStartOpen: @json($errors->any()),
     paymentLabels: @json(collect($selectableGateways)->map(fn ($gateway) => $gateway->label($user))),
     paymentWarning: @json($paymentRowWarning),
     paymentWarningIsStripe: @json($paymentRowWarning !== null && $paymentRowWarning === __('messages.connect_stripe_to_get_paid')),
@@ -6360,11 +4795,8 @@
     savedIndividualTicketsSold: @json($event->exists && $event->tickets_enabled && $event->individual_tickets),
     ticketMode: @json(old('tickets_enabled', $event->tickets_enabled) ? 'tickets' : (old('rsvp_enabled', $event->rsvp_enabled) ? 'rsvp' : 'external')),
     venues: @json($venues),
-    members: @json($members ?? []),
-    participantBookingLinks: @json($participantBookingLinks ?? new \stdClass),
     {{-- A venue the flyer maker named (FlyerHandoff) opens as a new one, typed in and saved only by Save. --}}
     venueType: "{{ count($venues) > 0 && empty($handoffVenue) ? 'use_existing' : 'create_new' }}",
-    memberType: "{{ 'use_existing' }}",
     venueName: @json($selectedVenue ? $selectedVenue->name : (empty($handoffVenue) ? '' : old('venue_name', $handoffVenue['name']))),
     venueEmail: @json($selectedVenue ? $selectedVenue->email : ''),
     venueAddress1: @json($selectedVenue ? $selectedVenue->address1 : (empty($handoffVenue) ? '' : old('venue_address1', $handoffVenue['address1']))),
@@ -6377,14 +4809,13 @@
     roleIsVenue: {{ $role->isVenue() ? 'true' : 'false' }},
     roleIsTalent: {{ $role->isTalent() ? 'true' : 'false' }},
     roleEncodedId: '{{ \App\Utils\UrlUtils::encodeId($role->id) }}',
-    selectedMembers: @json($selectedMembersNow),
+    selectedMembers: @json($lineupEditor->rows()),
+    lineupSetup: @json($lineupEditor->setup()),
     copiedLineup: @json($copiedLineup ?? null),
-    showMemberTypeRadio: @json(empty($selectedMembers)),
     eventName: @json($eventNameNow, $scriptSafe),
     refusedEventName: @json(old('name')),
     startsAt: @json($oldStartsAt ?? ''),
     currentDuration: @json((string) ($oldDuration ?? '')),
-    seatingPlanOptions: @json($seatingPlanOptions ?? []),
     cannotSellPaid: @json($cannotSellPaid ?? false),
     paywallSeenUrl: @json(route('subscription.paywall_seen', ['subdomain' => $subdomain])),
     // Set on a FIRST event's form only, on hosted: where pressing Save is reported (the funnel's
@@ -6392,8 +4823,7 @@
     firstEventTriedUrl: @json(($isFirstEventRun && config('app.hosted')) ? route('event.first_event_tried', ['subdomain' => $subdomain]) : null),
     tickets: @json($ticketsNow),
     get ticketPassCoverage() { return @json($ticketPassCoverage); },
-    ticketUidCounter: @json(max(1, count($ticketsNow))),
-    eventCustomFields: @json($canSeeTicketData ? ($event->custom_fields ?? []) : []),
+    eventCustomFields: @json($eventCustomFieldsNow),
     showExpireUnpaid: @json($showExpireUnpaidNow),
     isInvoiceNinjaPaymentLink: @json($user->invoiceninja_api_key && $user->invoiceninja_mode === 'payment_link'),
     activeTicketTab: @json($ticketTabOnError ?? 'tickets'),
@@ -6413,8 +4843,6 @@
     interestedCount: @json($interestedCount ?? 0),
     scheduleHasEmailSettings: @json($scheduleHasEmailSettings ?? false),
     attendeesNotifiedAt: @json($attendeesNotifiedAt ?? null),
-    passGroups: @json($passGroupOptions, $scriptSafe),
-    passEvents: @json($passEventOptions, $scriptSafe),
     isMultiDay: @json($isMultiDay),
     recurringIncludeDates: @json($event->recurring_include_dates ?? []),
     recurringExcludeDates: @json($event->recurring_exclude_dates ?? []),
@@ -6427,12 +4855,11 @@
     // The flyer maker's place (FlyerHandoff): in person or online, over the last event's choice.
     handoffWhere: @json($handoffWhere ?? null),
     agendaSetup: @json($agendaEditor->setup()),
-    promoLinkBaseUrl: @json($event->exists ? $event->getGuestUrl($subdomain) : ''),
+    ticketExtrasSetup: @json($ticketExtrasEditor->setup()),
     polls: @json($pollsEditor->polls($polls)),
     pollsSetup: @json($pollsEditor->setup()),
     eventExists: @json($event->exists),
     get searchRolesUrl() { return `{{ url('/search-roles') }}`; },
-    get pickerKeyPrefix() { return @json(\App\Services\Participants\ParticipantBookings::PICKER_KEY_PREFIX); },
     get utilsScript() { return '{{ asset('vendor/intl-tel-input/js/utils.js') }}'; },
     get initialCountry() { return '{{ strtolower($role->country_code ?? 'us') }}'; },
     get eventExists() { return @json($event->exists); },
@@ -6445,8 +4872,9 @@
 @endif
     get venueTypeForInPerson() { return '{{ (count($venues) > 0 ? 'use_existing' : 'create_new'); }}'; },
     get newEventAtSelectedVenue() { return @json(! $event->exists && $selectedVenue); },
-    get donationGateways() { return @json(\App\Models\Event::DONATION_GATEWAYS); },
-    get defaultDonationAmounts() { return @json(\App\Services\Ticketing\EventSelling::allDefaultDonationAmounts()); },
+    ticketRulesSetup: @json($ticketRulesEditor->setup()),
+    ticketSeatingSetup: @json($ticketSeating->setup()),
+    ticketTypesSetup: @json($ticketTypesSetup, $scriptSafe),
     get defaultCountry() { return "{{ $role && $role->country_code ? $role->country_code : '' }}"; },
     get isCloned() { return @json($isCloned ?? false); },
     get microsoftSyncEventUrl() { return `{{ url('/microsoft-calendar/sync-event') }}`; },

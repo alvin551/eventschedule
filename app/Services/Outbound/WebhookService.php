@@ -4,12 +4,47 @@ namespace App\Services\Outbound;
 
 use App\Jobs\SendWebhook;
 use App\Models\Event;
+use App\Models\Role;
 use App\Models\Sale;
 use App\Models\Webhook;
+use App\Utils\UrlUtils;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 class WebhookService
 {
+    /**
+     * Each owner's webhook rows as they were read, while readingEachOwnerOnce() runs; null
+     * otherwise.
+     *
+     * @var array<int, list<object>>|null
+     */
+    private static ?array $readAhead = null;
+
+    /**
+     * Runs $work with each owner's webhooks read from the database once, however many events it
+     * publishes (EventLifecycleService::publishingTogether()). Every dispatch() still gets models
+     * of its own, made from the rows as they were read: nothing $work does writes a webhook row,
+     * because the deliveries dispatch() starts are sent after the response, so the rows are the
+     * ones each dispatch() would have read.
+     *
+     * @template T
+     *
+     * @param  callable(): T  $work
+     * @return T
+     */
+    public static function readingEachOwnerOnce(callable $work): mixed
+    {
+        $before = self::$readAhead;
+        self::$readAhead ??= [];
+
+        try {
+            return $work();
+        } finally {
+            self::$readAhead = $before;
+        }
+    }
+
     public static function dispatch(string $eventType, $model, ?array $prebuiltPayload = null, ?array $extraData = null): void
     {
         // Resolve the event owner's user_id
@@ -38,11 +73,7 @@ class WebhookService
             }
         }
 
-        // Load matching webhooks
-        $webhooks = Webhook::where('user_id', $userId)
-            ->where('is_active', true)
-            ->get()
-            ->filter(fn ($webhook) => $webhook->subscribesTo($eventType));
+        $webhooks = self::subscribed($userId, $eventType);
 
         if ($webhooks->isEmpty()) {
             return;
@@ -79,6 +110,66 @@ class WebhookService
             ];
         }
 
+        self::deliver($webhooks, $payload, $eventType);
+    }
+
+    /**
+     * A webhook about a schedule itself (a request, a follower, a subscriber), sent to the account
+     * that owns it. ScheduleWebhooks says what each one carries. $data is asked for only when
+     * somebody listens, and may answer null to send nothing.
+     *
+     * @param  callable(): (array<string, mixed>|null)  $data
+     */
+    public static function dispatchForSchedule(string $eventType, Role $role, callable $data): void
+    {
+        if (! $role->user_id || $role->is_deleted) {
+            return;
+        }
+
+        $webhooks = self::subscribed($role->user_id, $eventType);
+
+        // The plan and the owner are asked second: most have no webhook, and each can cost a query.
+        // A venue a calendar import made holds its importer's id, who only follows it.
+        if ($webhooks->isEmpty() || ! $role->isPro() || ! $role->hasRealOwner()) {
+            return;
+        }
+
+        $data = $data();
+        if ($data === null) {
+            return;
+        }
+
+        self::deliver($webhooks, [
+            'event' => $eventType,
+            'timestamp' => now()->toIso8601String(),
+            'data' => $data + ['schedule' => [
+                'id' => UrlUtils::encodeId($role->id),
+                'subdomain' => $role->subdomain,
+                'name' => $role->name,
+                'type' => $role->type,
+            ]],
+        ], $eventType);
+    }
+
+    /**
+     * The account's active webhooks that listen for $eventType.
+     *
+     * @return Collection<int, Webhook>
+     */
+    private static function subscribed(int $userId, string $eventType): Collection
+    {
+        $query = Webhook::where('user_id', $userId)
+            ->where('is_active', true);
+
+        return (self::$readAhead === null
+            ? $query->get()
+            : Webhook::hydrate(self::$readAhead[$userId] ??= $query->toBase()->get()->all()))
+            ->filter(fn ($webhook) => $webhook->subscribesTo($eventType));
+    }
+
+    /** @param  Collection<int, Webhook>  $webhooks */
+    private static function deliver(Collection $webhooks, array $payload, string $eventType): void
+    {
         $dispatchFn = function () use ($webhooks, $payload, $eventType) {
             foreach ($webhooks as $webhook) {
                 SendWebhook::dispatchAfterResponse($webhook, $payload, $eventType);

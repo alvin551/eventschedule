@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Traits;
 
 use App\Models\Event;
 use App\Models\Role;
+use App\Queries\Events\GuestCalendarEvents;
 use App\Services\CustomFields\CustomFieldDisplay;
 use App\Services\GuestPages\ListWording;
 use App\Services\Links\YouTubeLinks;
@@ -14,6 +15,7 @@ use App\Utils\UrlUtils;
 use App\View\Events\EventCategory;
 use App\View\Events\EventImages;
 use App\View\Events\EventPrices;
+use App\View\Events\RemoveFromSchedule;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Collection;
@@ -72,6 +74,9 @@ trait CalendarDataTrait
             'venue_name' => $venueName,
             'venue_dir' => content_dir_for_language($venueName, $event->venue?->language_code ?: $dirLang),
             'venue_subdomain' => $event->venue?->subdomain ?: null,
+            // The City filter's (role/partials/filter-city): the city as read here, the one it is
+            // compared by, and its country, which tells two Parises apart.
+            ...GuestCalendarEvents::venueCityFields($event, $displayLang),
             'is_free' => (new EventSelling($event))->isFree(),
             'starts_at' => $event->starts_at,
             'days_of_week' => $event->days_of_week,
@@ -87,10 +92,7 @@ trait CalendarDataTrait
             // event: without it they fell back to the page's clock, which is the viewer's on the
             // dashboard and the curator's on a curator's page.
             'zone' => $event->scheduleTimezone(),
-            'can_edit' => $canEdit,
-            'edit_url' => $canEdit
-                ? ($role ? app_url(route('event.edit', ['subdomain' => $role->subdomain, 'hash' => UrlUtils::encodeId($event->id)], false)) : app_url(route('event.edit_admin', ['hash' => UrlUtils::encodeId($event->id)], false)))
-                : null,
+            ...$this->cardActions($event, $role, $canEdit, $guestView ? [] : (array) $userAdminRoleIds),
             'recurring_end_type' => $event->recurring_end_type ?? 'never',
             'recurring_end_value' => $event->recurring_end_value,
             'recurring_frequency' => $event->recurring_frequency,
@@ -232,7 +234,9 @@ trait CalendarDataTrait
         $data['venue_name'] = null;
         $data['venue_dir'] = null;
         $data['venue_guest_url'] = null;
+        $data['venue_city'] = $data['venue_city_key'] = $data['venue_country'] = null;
         $data['ticket_price'] = $data['ticket_price_label'] = null;
+        $data['sold_out_elsewhere'] = false;
         $data['registration_url'] = null;
         $data['coupon_code'] = null;
         $data['coupon_discount_label'] = null;
@@ -246,6 +250,24 @@ trait CalendarDataTrait
         $data['wording'] = null;
 
         return $data;
+    }
+
+    /**
+     * What the person may do with the event from its card. Taking it off the list is for a curator's own
+     * calendar (the Schedule tab): a page a visitor reads hands over no schedules, so it is never offered.
+     */
+    private function cardActions(Event $event, ?Role $role, bool $canEdit, array $manages): array
+    {
+        $hash = UrlUtils::encodeId($event->id);
+        $edit = $role
+            ? app_url(route('event.edit', ['subdomain' => $role->subdomain, 'hash' => $hash], false))
+            : app_url(route('event.edit_admin', ['hash' => $hash], false));
+
+        return [
+            'can_edit' => $canEdit,
+            'edit_url' => $canEdit ? $edit : null,
+            'remove_url' => RemoveFromSchedule::url($event, $role, $manages, $canEdit),
+        ];
     }
 
     /**
@@ -311,7 +333,7 @@ trait CalendarDataTrait
         return [$events->take($cap)->values(), $events->count() > $cap];
     }
 
-    protected function buildCalendarResponse($events, $pastEvents, bool $hasMorePastEvents, ?Role $role, ?string $subdomain, int $month, int $year, int $firstDayOfWeek = 0, bool $guestView = false, ?string $displayLang = null, bool $truncated = false): JsonResponse
+    protected function buildCalendarResponse($events, $pastEvents, bool $hasMorePastEvents, ?Role $role, ?string $subdomain, int $month, int $year, int $firstDayOfWeek = 0, bool $guestView = false, ?string $displayLang = null, bool $truncated = false, array $extra = []): JsonResponse
     {
         $month = DateUtils::normalizeMonth($month);
         $year = DateUtils::normalizeYear($year);
@@ -335,10 +357,10 @@ trait CalendarDataTrait
         // and its owner for the demo check). Read lazily that was up to two queries for EVERY
         // schedule a curator lists, on each load of its list.
         $creators = self::creatorPlanRelations();
-        if (method_exists($events, 'loadMissing')) {
+        if ($events instanceof \Illuminate\Database\Eloquent\Collection) {
             $events->loadMissing($creators);
         }
-        if (method_exists($pastEvents, 'loadMissing')) {
+        if ($pastEvents instanceof \Illuminate\Database\Eloquent\Collection) {
             $pastEvents->loadMissing($creators);
         }
 
@@ -365,6 +387,9 @@ trait CalendarDataTrait
             'filterMeta' => $filterMeta,
             // True when the row cap cut the list: later events exist that this payload lacks.
             'truncated' => $truncated,
+            // Where the list is too long to load whole: every city its events are in, and the one
+            // this payload was narrowed to (RoleCalendarController::calendarEvents()).
+            ...$extra,
         ]);
     }
 }

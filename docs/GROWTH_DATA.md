@@ -353,6 +353,10 @@ credits, legacy `plan_expires` rows and trials, which is most paid-tier schedule
   - `page_views`, plus `views_direct`, `views_search`, `views_social`, `views_email`, `views_other`;
   - `followers_added`, `subscribers_added`, `interests_added`;
   - `event_page_views`, `event_page_sales`.
+  - **`page_views`, the `views_*` channels and `event_page_views` changed meaning on 2026-12-28.**
+    From that day a guest page's view counts when a browser has had the page open for five seconds
+    or somebody touched it (`GuestViewBeacon`); before it, when the page was sent, scrapers posing
+    as browsers included. Never read a week before against a week after. `gp_event_visitors` is still counted as the page is sent.
 - `usage`: `{operation: {month: {count, schedules}}}` from `usage_daily`. For example,
   `gemini_parse_event` is AI import and `gcal_sync` is Google Calendar sync. `schedules` counts
   distinct schedules; install-level operations count toward `count` only.
@@ -423,11 +427,18 @@ credits, legacy `plan_expires` rows and trials, which is most paid-tier schedule
       the other is no longer printed, and the page kept is still counted.
   - `split` (schema 29): `even` for a page round, `adaptive` for a round of headlines, whose
     split moves toward the leader.
+  - From 2026-12-25 everybody gets one homepage, `home_daylight`, a baseline: the redesign of that
+    day, counted from then and not comparable with the pages before it. It ended by hand, two or three
+    days in and before its first look, the page round of 2026-12-22: `pair_lights` (that day's page)
+    and `pair_classic` (the page `home_today` was, words and all). `home_lights` and
+    `lights_sell`, some hours of that day each, and `home_today` and `home_new`, the page round before
+    it, stay in `signups.hero_variant` for the accounts that carry them; never compare the
+    arms of two rounds, which are of different weeks.
   - `rows` has one entry per CURRENT variant, largest `share` first (a page round keeps the order
     the variants are written in, the control first):
     - `key`, `headline`, `subtitle`, and `is_default` for the control;
-    - `page` (schema 29): `full` for today's homepage, `new` for the new one. A round of
-      headlines is `full` throughout;
+    - `page` (schema 29): `new` for today's homepage, `full` for the one before 2026-12-22. A round
+      of headlines is `new` throughout (`full` in a pull from before 2026-12-22);
     - `saved_schedule`, `saved_event` (schema 29): of the accounts counted in `signups`, how many
       own a schedule (deleted ones included) and how many made an event. Counted over exactly
       the accounts `signups` counts, so each sits inside it; these are not the verified,
@@ -452,7 +463,7 @@ credits, legacy `plan_expires` rows and trials, which is most paid-tier schedule
   - `winner` (`{key, date}`): the locked variant and the day it locked.
   - `reset_at`: the day the counts were last started over from `/admin/growth`, or null.
   - A page round's own fields (schema 29), null or empty for a round of headlines:
-    - `p_new_better`: the chance the new page brings more signups per visitor than today's.
+    - `p_new_better`: the chance the new page brings more signups per visitor than the old one.
       Drawn from a seed made of the counts, so the same counts always read the same figure;
     - `started_at`: the first day a current variant was counted since `reset_at`;
     - `looks`: the three dates, 4, 7 and 10 weeks after `started_at`, on which the round is meant
@@ -469,10 +480,11 @@ credits, legacy `plan_expires` rows and trials, which is most paid-tier schedule
       a page afresh on each view and in each new tab, so some people count in both arms. That
       pulls the two arms toward each other.
     - **A page that sends more visitors on to other pages has its `signups` understated more,**
-      because a signup made from another page is credited only with marketing consent. The new
-      page links out less than today's (no feature tour), so today's arm is the one understated.
+      because a signup made from another page is credited only with marketing consent. The two
+      pages both link out to features; the old one is longer and has more such links, so its arm is
+      the one understated.
     - **`marketing_pages` is not split by arm.** Its `reached_end` and `signup_clicks` for the
-      homepage move while a page round runs, because half the visitors get a page a quarter the
+      homepage move while a page round runs, because half the visitors get a page of another
       length.
   - `daily` (schema 21): `[{date, variant, visitors, clicks, signups}]` since `reset_at`, one entry
     per day and current variant that had anything. The same rows and cut as `rows`, so a variant's
@@ -564,7 +576,7 @@ Both are columnar: read `columns[]`, then `rows[][]`. They are newest first and 
 | `first_paid_sale_month` | Month of its first paid sale; null = never sold |
 | `gmv_currency`, `gmv_recent` | Its single sale currency and money taken per recent month; null if none or several currencies |
 | `gmv_recent_by_currency` | `{currency: [per recent month]}`, for any number of currencies |
-| `views_90d` | Guest-page views, last 90 days (embeds are not counted) |
+| `views_90d` | Guest-page views, last 90 days (embeds are not counted). Both counting rules mixed until 2027-03-28: see `page_views` under `reach`, and do not read `interests_90d` against it before then |
 | `followers`, `subscribers` | Followers with an account; confirmed email subscribers without one |
 | `interests_90d`, `interests_total` | Confirmed "notify me" addresses on its events, last 90 days and all time |
 | `appointment_types`, `photos` | Non-deleted appointment types; event photos |
@@ -703,7 +715,11 @@ created over the API or WhatsApp cannot carry a price.
 
 ## Changelog (`meta.schema_version`)
 
-- **34** (2026-12-16)
+- **34** (2026-12-28)
+  - **Guest-page views changed meaning:** `reach` (`page_views`, `views_*`, `event_page_views`) and
+    a schedule row's `views_90d` count a view when a browser has had the page open for five seconds
+    or somebody touched it, instead of when the page was sent. Not comparable with earlier weeks,
+    and `views_90d` mixes both rules for 90 days.
   - **`gateways` can hold `sumup`**, for an owner who has connected a SumUp account. Nothing else
     changed shape.
 

@@ -340,9 +340,6 @@ class GenerateSocialImages extends Command
                 // previews, so it shows the default copy, whichever variant this visit drew.
                 $heroCopy = json_encode(HeroExperiment::copyOf(HeroExperiment::DEFAULT));
                 $browser->script("(function (copy) { var set = function (name, text) { var el = document.querySelector('[data-hero=\"' + name + '\"]'); if (el) { el.textContent = text; } }; set('l1', copy.line1); set('l2', copy.line2); set('sub', copy.subtitle); })({$heroCopy})");
-                // And today's page, whichever page a page round's picker drew for this visit.
-                $browser->script("(function () { var hp = document.getElementById('hp'); if (hp) { hp.removeAttribute('data-home'); } })()");
-
                 // Force dark mode
                 $browser->script("document.documentElement.classList.add('dark')");
 
@@ -361,8 +358,7 @@ class GenerateSocialImages extends Command
                 // Pages in the house style (the layout's :hp flag, which is nearly every page but the
                 // for-* ones) keep everything inside a wrapper with the id "hp", so the hero is that
                 // wrapper's first section, not main's: the rules below name both parents for that
-                // reason. The homepage and the five pages rebuilt around it (Features, Pricing, Use
-                // Cases, Selfhost, the docs home) have a hero of their own shape (.hp-hero), which
+                // reason. Some have a hero of their own shape (.hp-hero), which
                 // these extra rules centre on the page's sky, without what means nothing on a card:
                 // the name box, the film, the blank "your name" poster, the buttons, the chapter
                 // index and the docs search.
@@ -373,15 +369,38 @@ class GenerateSocialImages extends Command
                     document.head.appendChild(style);
                 ");
 
-                // /browse (since its 2026-10 redesign) keeps everything inside #bw, so like the
-                // homepage its hero is not main's first section. Its card is its words, centred:
-                // without the search box and the chips, which mean nothing on a card, and without
-                // the wall, which on the capture database is whatever events it happens to hold
-                // (the card before this one read "0 showing"). #bw exists on that page alone.
+                // The pages of the 2026-12-25 redesign (the layout's look="daylight", one .es element) open
+                // on boxes to fill in and walls of posters, which mean nothing on a card. Theirs is the
+                // logo, the headline and the line under it, on the blue squares of the site, and so is
+                // the card of an inner page (#hp), but for /saas, whose drawing is its point.
                 $browser->script("
-                    var browseCard = document.createElement('style');
-                    browseCard.textContent = '#bw .bw-hero { display: flex !important; align-items: center !important; height: {$heroHeight}px !important; padding: 0 !important; } #bw .bw-hero-in { display: block !important; max-width: 66rem !important; text-align: center !important; } #bw .bw-hero-say { width: 100% !important; } #bw .bw-hero-do, #bw .bw-stage, #bw .bw-faq, #bw .bw-keep, #bw .bw-end, #bw .bw-eyebrow span { display: none !important; } #bw .bw-eyebrow { display: block !important; margin-bottom: 1.5rem !important; font-size: 1.3rem !important; } #bw .bw-h1 { font-size: 4.7rem !important; } #bw .bw-lede { font-size: 1.5rem !important; max-width: 44rem !important; margin: 1.75rem auto 0 !important; }';
-                    document.head.appendChild(browseCard);
+                    var es = document.querySelector('.es.page') || (document.querySelector('.sk-hero') ? null : document.querySelector('#hp'));
+                    if (es) {
+                        var card = document.createElement('div');
+                        card.style.cssText = 'position: fixed; inset: 0; z-index: 9999; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 26px; padding: 0 90px; text-align: center; background: linear-gradient(180deg, rgba(6,10,28,.30), rgba(6,10,28,.86)), url(/images/marketing/squares-blue.svg) center / cover #17349c;';
+                        var h1 = es.querySelector('h1');
+                        var lead = es.querySelector('h1 ~ .lead, .lead') || es.querySelector('h1 ~ p') || Array.from(es.querySelectorAll('.es-hero p, .hp-hero p')).find(function (p) {
+                            return h1.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING && p.textContent.trim().length > 50;
+                        });
+                        var parts = [document.querySelector('header .logo, header a'), h1, lead];
+                        parts.forEach(function (part, i) {
+                            if (part) {
+                                var copy = part.cloneNode(true);
+                                copy.querySelectorAll('.es-hero-eyebrow').forEach(function (el) { el.remove(); });
+                                copy.style.cssText = ['transform: scale(1.35); margin: 0 0 14px; color: #fff;', 'font-size: 76px; line-height: 1.04; margin: 0; max-width: 1020px; color: #fff; text-align: center;', 'font-size: 27px; line-height: 1.45; margin: 0; max-width: 860px; color: #dbe5ff; text-align: center;'][i];
+                                if (i === 0) {
+                                    // The logo's own rules reach only inside an .es element.
+                                    var logo = document.createElement('div');
+                                    logo.className = 'es';
+                                    logo.style.background = 'none';
+                                    logo.appendChild(copy);
+                                    copy = logo;
+                                }
+                                card.appendChild(copy);
+                            }
+                        });
+                        es.appendChild(card);
+                    }
                 ");
 
                 // /saas (since its 2026-10 redesign) has a hero of two columns: its words, and

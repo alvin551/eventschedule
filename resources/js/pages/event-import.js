@@ -1956,6 +1956,11 @@ const EventImportConfig = window.EventImportConfig;
                             registration_url: parsed.registration_url,
                             ticket_price: parsed.ticket_price,
                             ticket_price_max: parsed.ticket_price_max,
+                            // "Starting price": dropped by the server beside a top or a free price.
+                            ticket_price_from: parsed.ticket_price_from ? 1 : 0,
+                            // The ticket status the source gave (sold out, not on sale yet); kept only
+                            // for an event sold elsewhere (ElsewhereSaleState::settle()).
+                            external_sale_state: parsed.external_sale_state || '',
                             coupon_code: parsed.coupon_code,
                             coupon_discount: parsed.coupon_discount,
                             coupon_discount_type: parsed.coupon_discount_type,

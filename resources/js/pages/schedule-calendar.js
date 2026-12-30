@@ -17,6 +17,9 @@
 
 const ScheduleCalendarConfig = window.ScheduleCalendarConfig;
 
+// What an embed lists under its narrow month before "Show more" (phoneGroups()).
+const EMBED_MONTH_ROWS = 12;
+
 // The template picker in the Schedule tab's header ("Use a template"): opened and closed by
 // delegated handlers, because its buttons are drawn inside the calendar's Vue app.
 if (ScheduleCalendarConfig.templatePicker) {
@@ -679,6 +682,8 @@ return {
                 go, details: go.plain ? null : url,
                 view: !CAN.guest && e.can_edit ? url : null,
                 edit: CAN.guest && e.can_edit ? this.editUrl(e) : null,
+                // A curator's own calendar: an event it only lists comes off here.
+                remove: e.remove_url || null,
                 links, share: CAN.share && !f.draft && !f.internal && !!e.guest_url, page: this.withLang(this.monthPage(e, f.first)), menu: false, copied: false,
                 step: sibs.length > 1 ? {
                     label: day(date).toLocaleDateString(lang, short) + ' · ' + say(L.n_of, { a: at + 1, b: sibs.length }),
@@ -989,6 +994,7 @@ return {
                     time: f.span && f.first < date ? '…' : this.monthTime(f.start), dot: this.getEventDotColor(e),
                     name: this.getEventDisplayName(e), locked: f.locked, sub,
                     img: (!f.locked && (e.image_thumb_url || e.image_url || e.flyer_url)) || null,
+                    remove: e.remove_url || null,
                 };
             });
             // In short where the panel is narrow.
@@ -1583,18 +1589,37 @@ const calendarApp = createApp({
             phoneShowPast: false,
             // A guest page's month on a phone (not the embed, which keeps the agenda there).
             phoneMonth: ScheduleCalendarConfig.phoneMonth,
+            // How many of the month's events an embed lists under its narrow month (phoneGroups()).
+            embedMonthRows: EMBED_MONTH_ROWS,
             // What the list was left as, when this page is come back to (see the watcher).
             listToRestore: null,
             showFiltersDrawer: false,
             showDesktopFiltersModal: false,
             showOnlineOnly: false,
             selectedVenue: '',
+            // The City filter (role/partials/filter-city): a city's key (venue_city_key), from
+            // ?city= on arrival. The spelling the address gave labels it until an event does.
+            selectedCity: ScheduleCalendarConfig.selectedCity || '',
+            initialCityLabel: ScheduleCalendarConfig.initialCityLabel || '',
+            // A schedule whose list is too long to load whole sends every city it has (`cities`)
+            // and is asked again for one city's events when one is chosen (fetchFilterParams()).
+            serverCities: null,
+            loadedCity: '',
+            // Each events request is numbered, so the reply to one overtaken by another is dropped.
+            loadSeq: 0,
             showFreeOnly: false,
             // The list's date filter (filter-when partial): the first and last day shown, as
             // the schedule's own Y-m-d, and which button chose them ('' for none).
             dateFrom: '',
             dateTo: '',
             datePreset: '',
+            // The month "Choose dates" shows (Y-m), which "All of <month>" stands for.
+            pickerMonth: '',
+            // The month a guest list was loaded from instead of this one ('' for this one): a
+            // range that starts after the last event of a list cut at its limit (wantedListAnchor()).
+            listAnchor: '',
+            // Which section of the filter panel a pill above the list opened it on.
+            filterFocusSection: '',
             currentView: ScheduleCalendarConfig.currentView,
             pastEvents: ScheduleCalendarConfig.pastEvents,
             hasMorePastEvents: ScheduleCalendarConfig.hasMorePastEvents,
@@ -1699,7 +1724,7 @@ const calendarApp = createApp({
             return String(this.pageYear).padStart(4, '0') + '-' + String(this.pageMonth).padStart(2, '0');
         },
         hasDesktopFilters() {
-            return this.groups.length > 1 || this.availableCategories.length > 1 || this.hasOnlineEvents || this.uniqueVenues.length > 1 || this.hasFreeEvents || this.filterCustomFields.length > 0;
+            return this.groups.length > 1 || this.availableCategories.length > 1 || this.hasOnlineEvents || this.uniqueVenues.length > 1 || this.cityFilterShown || this.hasFreeEvents || this.filterCustomFields.length > 0;
         },
         dynamicFilterCount() {
             let count = 0;
@@ -1707,6 +1732,7 @@ const calendarApp = createApp({
             if (this.availableCategories.length > 1) count++;
             if (this.hasOnlineEvents) count++;
             if (this.uniqueVenues.length > 1) count++;
+            if (this.cityFilterShown) count++;
             if (this.hasFreeEvents) count++;
             this.filterCustomFields.forEach(field => {
                 if ((this.availableCustomFieldOptions[field.key] || []).length > 1) count++;
@@ -1719,6 +1745,7 @@ const calendarApp = createApp({
             if (this.selectedCategory) count++;
             if (this.showOnlineOnly) count++;
             if (this.selectedVenue) count++;
+            if (this.selectedCity) count++;
             if (this.showFreeOnly) count++;
             Object.values(this.selectedCustomFields).forEach(v => { if (v) count++; });
             if (this.isSearching) count++;
@@ -1741,12 +1768,13 @@ const calendarApp = createApp({
                 { id: 'tomorrow', label: L.tomorrow },
                 { id: 'weekend', label: L.this_weekend },
                 { id: 'week', label: L.next_7_days },
+                { id: 'month', label: L.this_month },
                 { id: 'pick', label: L.choose_dates },
             ];
         },
         // Everything the visitor can choose that changes which events the list shows.
         leadFilterKey() {
-            return [this.selectedGroup, this.selectedCategory, this.showOnlineOnly, this.selectedVenue, this.showFreeOnly,
+            return [this.selectedGroup, this.selectedCategory, this.showOnlineOnly, this.selectedVenue, this.selectedCity, this.showFreeOnly,
                 this.isSearching, JSON.stringify(this.selectedCustomFields), this.dateFilterOn ? this.dateFrom + '..' + this.dateTo : ''].join('|');
         },
         // The filters that narrow the page the visitor is on. A sub-schedule is left out: it is
@@ -1794,7 +1822,7 @@ const calendarApp = createApp({
         },
         // Whether the filters look at the one month being shown (true), or at every loaded
         // upcoming event: the list layout, and wherever the calendar layout below md is the
-        // flat agenda reaching six months ahead (the admin, the dashboard, a narrow embed).
+        // flat agenda reaching six months ahead (the admin, the dashboard).
         // Offering that agenda only this month's rooms would hide a room that is in use next
         // month from the very list it filters.
         filterScopeIsMonth() {
@@ -1905,19 +1933,33 @@ const calendarApp = createApp({
                 .filter(date => all || date >= today)
                 .map(date => ({ date, events: this.phoneMonthByDay[date], past: date < today }));
         },
-        // What stands under the phone's month: the month's days. In an embed too narrow for a
-        // grid there is no month, and it is every upcoming day, as it always was there.
+        // What stands under the phone's month: the month's days. In an embed a picked day stands
+        // alone: a frame fitted to its calendar cannot scroll down to it (pickPhoneDay()). And
+        // the month is cut there, with a button for the rest: that frame is as tall as its list,
+        // and a month of 240 events was 47,000px in the middle of somebody's page.
         phoneGroups() {
-            if (this.phoneMonth) { return this.phoneMonthGroups; }
-            return this.eventsGroupedByDate
-                .map(group => ({ date: group.date, past: false, events: group.events.filter(event => this.isEventVisible(event)) }))
-                .filter(group => group.events.length);
+            if (!this.embed) { return this.phoneMonthGroups; }
+            if (!this.phoneDay) {
+                let room = this.embedMonthRows;
+                return this.phoneMonthGroups.map(group => {
+                    const events = group.events.slice(0, room);
+                    room -= events.length;
+                    return { ...group, events };
+                }).filter(group => group.events.length);
+            }
+            const events = this.phoneMonthByDay[this.phoneDay];
+            return events ? [{ date: this.phoneDay, events, past: this.phoneDay < this.scheduleDay(0) }] : [];
+        },
+        embedMonthHasMore() {
+            return this.embed && !this.phoneDay && this.phoneMonthGroups.reduce((sum, group) => sum + group.events.length, 0) > this.embedMonthRows;
         },
         // The chips above the guest list: sub-schedules where the schedule has them, its
         // categories otherwise (the same two lists the Filters window offers).
+        // An embed whose address names a sub-schedule or a category is about that one, so its
+        // visitors are not offered the others.
         quickChipKind() {
-            if (this.groups && this.groups.length > 1) return 'group';
-            return this.availableCategories.length > 1 ? 'category' : '';
+            if (this.groups && this.groups.length > 1 && !(this.embed && ScheduleCalendarConfig.selectedGroup)) return 'group';
+            return this.availableCategories.length > 1 && !(this.embed && ScheduleCalendarConfig.selectedCategory) ? 'category' : '';
         },
         quickChips() {
             if (this.quickChipKind === 'group') {
@@ -1967,6 +2009,8 @@ const calendarApp = createApp({
         uniqueVenues() {
             const venuesMap = new Map();
             this.eventsForFilters.forEach(event => {
+                // With a city chosen, only the venues in it.
+                if (this.selectedCity && event.venue_city_key !== this.selectedCity) return;
                 if (event.venue_subdomain && event.venue_name) {
                     venuesMap.set(event.venue_subdomain, event.venue_name);
                 }
@@ -1974,6 +2018,60 @@ const calendarApp = createApp({
             return Array.from(venuesMap.entries())
                 .map(([subdomain, name]) => ({ subdomain, name }))
                 .sort((a, b) => a.name.localeCompare(b.name));
+        },
+        // The City filter's options: [{ key, label, count }], A to Z in the page's language. From
+        // the events loaded, keyed by venue_city_key and labelled with the spelling most of them
+        // use, or, where the list is too long to load whole, from the server's list of every
+        // city (serverCities, counted over all the upcoming events). Where the events are in
+        // more than one country a city says which ("Paris (FR)"). A chosen city is always
+        // offered, so a shared ?city= link can be seen and cleared when nothing loaded is there.
+        uniqueCities() {
+            let cities;
+            if (this.serverCities) {
+                cities = this.serverCities.map(c => ({ key: c.key, label: c.label, country: c.country || '', count: c.count }));
+            } else {
+                const found = {};
+                this.eventsForFilters.forEach(event => {
+                    const key = event.venue_city_key;
+                    if (!key) return;
+                    const city = found[key] || (found[key] = { key, spellings: {}, countries: {} });
+                    const label = event.venue_city || key;
+                    city.spellings[label] = (city.spellings[label] || 0) + 1;
+                    if (event.venue_country) city.countries[event.venue_country] = (city.countries[event.venue_country] || 0) + 1;
+                });
+                const most = counts => Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+                cities = Object.values(found).map(c => ({ key: c.key, label: most(c.spellings)[0], country: (most(c.countries) || [''])[0], count: null }));
+            }
+            if (new Set(cities.map(c => c.country).filter(Boolean)).size > 1) {
+                cities = cities.map(c => (c.country ? { ...c, label: c.label + ' (' + c.country.toUpperCase() + ')' } : c));
+            }
+            if (this.selectedCity && !cities.some(c => c.key === this.selectedCity)) {
+                cities.push({ key: this.selectedCity, label: this.initialCityLabel || this.selectedCity, country: '', count: 0 });
+            }
+            return cities.sort((a, b) => a.label.localeCompare(b.label, this.languageCode, { sensitivity: 'base' }));
+        },
+        // Shown where the events are in two or more cities, and always while one is chosen.
+        cityFilterShown() {
+            return this.uniqueCities.length > 1 || !!this.selectedCity;
+        },
+        // How many events each city has with the other filters on. Where the list is too long
+        // to load whole, the server's count over every upcoming event instead (cityOptionText()).
+        eventCountByCity() {
+            const baseEvents = this.eventsForFilters.filter(e => this.passesFilters(e, { city: true }));
+            const counts = { '': baseEvents.length };
+            baseEvents.forEach(e => {
+                if (e.venue_city_key) counts[e.venue_city_key] = (counts[e.venue_city_key] || 0) + 1;
+            });
+            return counts;
+        },
+        // "All cities (312)": no count where the list is too long to load whole, as it is not known.
+        cityOptionAll() {
+            const all = (this.filterChipLabels || {}).all_cities || '';
+            return this.serverCities ? all : all + ' (' + (this.eventCountByCity[''] || 0) + ')';
+        },
+        selectedCityLabel() {
+            const city = this.uniqueCities.find(c => c.key === this.selectedCity);
+            return city ? city.label : (this.initialCityLabel || this.selectedCity);
         },
         hasFreeEvents() {
             let hasFree = false, hasPaid = false;
@@ -2082,6 +2180,9 @@ const calendarApp = createApp({
                 const name = this.selectedCategoryName || this.categories[this.selectedCategory] || '';
                 chips.push({ id: 'category', text: (labels.category ? labels.category + ': ' : '') + name, clear: () => { this.selectedCategory = ''; } });
             }
+            if (this.selectedCity) {
+                chips.push({ id: 'city', text: (labels.city ? labels.city + ': ' : '') + this.selectedCityLabel, clear: () => { this.selectedCity = ''; } });
+            }
             if (this.selectedVenue) {
                 const venue = this.uniqueVenues.find(v => v.subdomain === this.selectedVenue);
                 chips.push({ id: 'venue', text: (labels.venue ? labels.venue + ': ' : '') + (venue ? venue.name : this.selectedVenue), clear: () => { this.selectedVenue = ''; } });
@@ -2116,6 +2217,54 @@ const calendarApp = createApp({
             if (!this.dateFrom) return [];
             return this.dateTo && this.dateTo !== this.dateFrom ? [this.dateFrom, this.dateTo] : [this.dateFrom];
         },
+        // The words of "All of <month>", with the month the calendar shows, in the page's language.
+        allOfMonthLabel() {
+            const [y, m] = (this.pickerMonth || this.scheduleDay(0).slice(0, 7)).split('-').map(Number);
+            const name = new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString(this.languageCode, { month: 'long', timeZone: 'UTC' });
+            return String((this.dateLabels || {}).all_of_month || '').replace(':month', name);
+        },
+        // The pills that open a section of the filter panel, before the sub-schedule or category
+        // ones: the dates (the list's, where the events are on more than one day, or while dates
+        // are chosen) and the city (wherever the City section shows).
+        datePillShown() {
+            return this.dateFilterOffered && (this.dateFilterOn || this.futureEvents.length > 1 || this.futureEvents.some(e => e.days_of_week && e.days_of_week.length > 0));
+        },
+        menuPillsShown() {
+            return this.datePillShown || this.cityFilterShown;
+        },
+        datePillText() {
+            return this.dateFilterOn ? this.dateRangeLabel : (this.dateLabels || {}).any_time;
+        },
+        cityPillText() {
+            return this.selectedCity ? this.selectedCityLabel : (this.filterChipLabels || {}).all_cities;
+        },
+        // The last day the loaded upcoming events reach (a series aside, which repeats past it).
+        lastLoadedDate() {
+            let last = '';
+            this.allEvents.forEach(e => {
+                if (e.days_of_week && e.days_of_week.length > 0) return;
+                const day = e.local_end_date || e.local_date || '';
+                if (day > last) last = day;
+            });
+            return last;
+        },
+        // What the list's dates need loaded: the nearest events from this month on (''), or,
+        // for a range that starts after the last event of a list cut at its limit, the nearest
+        // from that range's month (Y-m). Kept while the range stays inside what it loaded.
+        wantedListAnchor() {
+            if (!this.dateFilterOn) return '';
+            const month = this.dateFrom.slice(0, 7);
+            if (month <= this.scheduleDay(0).slice(0, 7)) return '';
+            if (this.listAnchor) {
+                const inside = this.dateFrom >= this.listAnchor + '-01' && (!this.listTruncated || this.dateFrom <= this.lastLoadedDate);
+                return inside ? this.listAnchor : month;
+            }
+            return this.listTruncated && this.dateFrom > this.lastLoadedDate ? month : '';
+        },
+        // Watched: the dates as the address carries them.
+        dateUrlKey() {
+            return this.datePreset + '|' + this.dateFrom + '|' + this.dateTo;
+        },
         // What the date filter's chip says: its button's words, or the days chosen.
         dateRangeLabel() {
             const preset = this.datePresets.find(p => p.id === this.datePreset && p.id !== 'pick' && p.id !== '');
@@ -2134,7 +2283,7 @@ const calendarApp = createApp({
         // A category or custom field filter someone could hand to another visitor. Sub-schedule
         // alone is not one: its own page URL already is that link.
         hasShareableFilter() {
-            return !!this.selectedCategory || this.filterCustomFields.some(f => f.index && this.selectedCustomFields[f.key]);
+            return !!this.selectedCategory || !!this.selectedCity || this.dateFilterOn || this.filterCustomFields.some(f => f.index && this.selectedCustomFields[f.key]);
         },
         // The link "Copy link" copies: the schedule page, the sub-schedule path, and the category
         // and custom_N params - nothing else, so no month, language or layout rides along.
@@ -2150,6 +2299,8 @@ const calendarApp = createApp({
                 : base + (this.selectedGroup ? this.guestBasePath + '/' + encodeURIComponent(this.selectedGroup) : this.guestOwnPath);
             const params = new URLSearchParams();
             if (this.selectedCategory) params.set('category', this.selectedCategory);
+            if (this.selectedCity) params.set('city', this.selectedCity);
+            if (this.dateFilterOn) this.dateUrlParams().forEach(([name, value]) => params.set(name, value));
             this.customFieldUrlParams().forEach(([name, value]) => params.set(name, value));
             const query = params.toString();
             return query ? url + '?' + query : url;
@@ -2169,9 +2320,14 @@ const calendarApp = createApp({
             }
             today.setHours(0, 0, 0, 0);
             
-            // Calculate upcoming dates for the next 6 months
+            // Calculate upcoming dates for the next 6 months, or as far as the dates chosen reach
             const endDate = new Date(today);
             endDate.setMonth(endDate.getMonth() + 6);
+            if (this.dateFilterOn && this.dateTo) {
+                const [ty, tm, td] = this.dateTo.split('-').map(Number);
+                const until = new Date(ty, tm - 1, td);
+                if (until > endDate) endDate.setTime(until.getTime());
+            }
             
             // Helper function to check if a date should be included based on recurring end settings
             const shouldIncludeDate = (event, dateStr) => {
@@ -2615,11 +2771,25 @@ const calendarApp = createApp({
         selectedCategory() {
             this.syncFiltersToUrl();
         },
+        // A venue in another city is let go of, as a category the new sub-schedule does not
+        // have is; and a list too long to load whole is asked for that city's events.
+        selectedCity(city) {
+            if (city && this.selectedVenue && this.allEvents.some(e => e.venue_subdomain === this.selectedVenue && e.venue_city_key !== city)) {
+                this.selectedVenue = '';
+            }
+            this.syncFiltersToUrl();
+            this.reloadForFilters();
+        },
         selectedCustomFields: {
             deep: true,
             handler() {
                 this.syncFiltersToUrl();
             },
+        },
+        // The dates are in the address, and a range past what was loaded is loaded.
+        dateUrlKey() {
+            this.syncFiltersToUrl();
+            this.reloadForFilters();
         },
         searchInput(value) {
             clearTimeout(this.searchDebounceTimer);
@@ -2893,10 +3063,11 @@ const calendarApp = createApp({
         },
         rememberList() {
             try {
-                // A venue, Free, Online and a search are not in the address, so Back returns
-                // the list WITHOUT them: a place measured in the narrowed list would land
-                // somewhere else in the full one. Then nothing is kept and Back opens at the top.
-                if (this.selectedVenue || this.showFreeOnly || this.showOnlineOnly || this.isSearching || this.dateFilterOn) {
+                // A venue, Free, Online and a search are not in the address (a city and dates
+                // are), so Back returns the list WITHOUT them: a place measured in the narrowed
+                // list would land somewhere else in the full one. Then nothing is kept and Back
+                // opens at the top.
+                if (this.selectedVenue || this.showFreeOnly || this.showOnlineOnly || this.isSearching) {
                     sessionStorage.removeItem(this.listMemoryKey());
                     return;
                 }
@@ -3044,6 +3215,7 @@ const calendarApp = createApp({
             this.selectedCategory = '';
             this.showOnlineOnly = false;
             this.selectedVenue = '';
+            this.selectedCity = '';
             this.showFreeOnly = false;
             this.selectedCustomFields = Object.fromEntries(this.filterCustomFields.map(f => [f.key, '']));
             this.clearSearch();
@@ -3078,6 +3250,8 @@ const calendarApp = createApp({
                 this.dateFrom = this.scheduleDayPlus(today, 1); this.dateTo = this.dateFrom;
             } else if (id === 'week') {
                 this.dateFrom = today; this.dateTo = this.scheduleDayPlus(today, 6);
+            } else if (id === 'month') {
+                this.dateFrom = today; this.dateTo = this.lastDayOfMonth(today);
             } else if (id === 'weekend') {
                 const days = this.weekendDays;
                 const [y, m, d] = today.split('-').map(Number);
@@ -3087,8 +3261,95 @@ const calendarApp = createApp({
                 this.dateFrom = this.scheduleDayPlus(today, ahead);
                 this.dateTo = this.scheduleDayPlus(this.dateFrom, days.length - 1 - Math.max(into, 0));
             } else if (id === 'pick') {
+                this.pickerMonth = (this.dateFrom || today).slice(0, 7);
                 this.$nextTick(() => this.mountDatePickers());
             }
+        },
+        // The last day of the month a Y-m-d is in.
+        lastDayOfMonth(date) {
+            const [y, m] = date.split('-').map(Number);
+            return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+        },
+        // "All of March": the whole month the calendar shows, from today when it is this one.
+        pickWholeMonth() {
+            const today = this.scheduleDay(0);
+            const month = this.pickerMonth || today.slice(0, 7);
+            const last = this.lastDayOfMonth(month + '-01');
+            if (last < today) return;
+            this.datePreset = 'pick';
+            this.dateFrom = month + '-01' < today ? today : month + '-01';
+            this.dateTo = last;
+            document.querySelectorAll('[data-date-pick]').forEach(el => {
+                if (el._flatpickr) el._flatpickr.setDate(this.pickedDays, false);
+            });
+        },
+        // Dates from an address (?when= for a button, ?start=&end= for days picked), as the server
+        // or the browser's Back read them. A button is worked out again from today, so a shared
+        // "this weekend" is always the coming one; days already over are left out of a range,
+        // and a range that is all over is none.
+        applyDates(dates) {
+            const d = dates || {};
+            const presets = ['today', 'tomorrow', 'weekend', 'week', 'month'];
+            if (presets.includes(d.when)) {
+                this.setDatePreset(d.when);
+                return;
+            }
+            const today = this.scheduleDay(0);
+            const to = this.isDay(d.to) ? d.to : '';
+            if (!this.isDay(d.from) || (to && to < today)) {
+                if (this.datePreset || this.dateFrom) this.setDatePreset('');
+                return;
+            }
+            const from = d.from < today ? today : d.from;
+            this.datePreset = 'pick';
+            this.dateFrom = from;
+            this.dateTo = to && to > from ? to : from;
+            this.pickerMonth = from.slice(0, 7);
+        },
+        isDay(value) {
+            return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+        },
+        // [param, value] pairs for the dates chosen: ?when= for a button, ?start=&end= for days.
+        // Never ?from=: that is the curator the visitor came from (scheduleLink()), which the
+        // header's way back reads.
+        dateUrlParams() {
+            if (!this.dateFrom) return [];
+            if (this.datePreset && this.datePreset !== 'pick') return [['when', this.datePreset]];
+            return [['start', this.dateFrom], ['end', this.dateTo || this.dateFrom]];
+        },
+        // The dates an address names, for applyDates(). A ?from= that is a day is an address
+        // written before the dates had names of their own; any other ?from= is a curator.
+        datesInAddress(params) {
+            const old = !params.has('start') && this.isDay(params.get('from'));
+            return { when: params.get('when'), from: params.get(old ? 'from' : 'start'), to: params.get(old ? 'to' : 'end') };
+        },
+        // A pill above the list opens the filter panel on its own section (the dialog on a
+        // laptop, the drawer on a phone): no popover of its own.
+        openFilterSection(section) {
+            this.filterFocusSection = section;
+            if (this.isNarrow) {
+                this.showFiltersDrawer = true;
+            } else {
+                this.showDesktopFiltersModal = true;
+            }
+        },
+        // Where focus goes in a panel a pill opened: the city's select, or the When button that
+        // is pressed (the first one otherwise), brought into view.
+        focusFilterSection(desktop) {
+            const section = this.filterFocusSection;
+            this.filterFocusSection = '';
+            const suffix = desktop ? 'd' : 'm';
+            let target = null;
+            if (section === 'city') {
+                target = document.getElementById('filter-city-' + suffix);
+            } else if (section === 'when') {
+                const group = document.getElementById('filter-when-group-' + suffix);
+                target = group && (group.querySelector('[aria-pressed="true"]') || group.querySelector('button'));
+            }
+            if (!target) return false;
+            target.scrollIntoView({ block: 'center' });
+            target.focus({ preventScroll: true });
+            return true;
         },
         // The calendar of "Choose dates", drawn inside the panel (inline), as a range: one day
         // pressed is that day, a second one ends the range. One per panel that is open.
@@ -3116,8 +3377,15 @@ const calendarApp = createApp({
                         this.dateFrom = fp.formatDate(dates[0], 'Y-m-d');
                         this.dateTo = fp.formatDate(dates[dates.length - 1], 'Y-m-d');
                     },
+                    // "All of <month>" follows the month on screen.
+                    onReady: (dates, str, fp) => { this.pickerMonth = this.pickerMonthOf(fp); },
+                    onMonthChange: (dates, str, fp) => { this.pickerMonth = this.pickerMonthOf(fp); },
+                    onYearChange: (dates, str, fp) => { this.pickerMonth = this.pickerMonthOf(fp); },
                 });
             });
+        },
+        pickerMonthOf(fp) {
+            return fp.currentYear + '-' + String(fp.currentMonth + 1).padStart(2, '0');
         },
         // Cancels a pending debounce too, or the text just cleared would come back 150ms later.
         clearSearch() {
@@ -3200,6 +3468,9 @@ const calendarApp = createApp({
             if (!except.venue && this.selectedVenue && event.venue_subdomain !== this.selectedVenue) {
                 return false;
             }
+            if (!except.city && this.selectedCity && event.venue_city_key !== this.selectedCity) {
+                return false;
+            }
             if (this.showFreeOnly && !event.is_free) {
                 return false;
             }
@@ -3235,6 +3506,15 @@ const calendarApp = createApp({
             } else {
                 url.searchParams.delete('category');
             }
+            if (this.selectedCity) {
+                url.searchParams.set('city', this.selectedCity);
+            } else {
+                url.searchParams.delete('city');
+            }
+            // Kept while the month is shown, as the value is, for when the list comes back.
+            ['when', 'start', 'end'].forEach(name => url.searchParams.delete(name));
+            if (this.isDay(url.searchParams.get('from'))) ['from', 'to'].forEach(name => url.searchParams.delete(name));
+            this.dateUrlParams().forEach(([name, value]) => url.searchParams.set(name, value));
             for (let i = 1; i <= 10; i++) {
                 url.searchParams.delete('custom_' + i);
             }
@@ -3262,6 +3542,8 @@ const calendarApp = createApp({
             this.selectedGroup = slug;
 
             this.selectedCategory = params.get('category') || '';
+            this.selectedCity = this.normKey((params.get('city') || '').slice(0, 255));
+            this.applyDates(this.datesInAddress(params));
             const selection = {};
             this.filterCustomFields.forEach(field => {
                 // A field without an index has no URL param, so the address says nothing about
@@ -3335,6 +3617,7 @@ const calendarApp = createApp({
             if (open) {
                 this.filterPanelOpener = document.activeElement && document.activeElement !== document.body ? document.activeElement : null;
                 this.$nextTick(() => {
+                    if (this.filterFocusSection && this.focusFilterSection(desktop)) return;
                     // The search box only with a real pointer: a tablet opens the desktop modal too,
                     // and focusing a text box there pops the keyboard over the filters.
                     const finePointer = window.matchMedia && window.matchMedia('(pointer: fine)').matches;
@@ -3391,12 +3674,15 @@ const calendarApp = createApp({
         },
         // A day of the phone's month: fold the month to a line and bring that day's rows up.
         pickPhoneDay(date) {
-            if (date < this.scheduleDay(0)) { this.phoneShowPast = true; }
+            if (!this.embed && date < this.scheduleDay(0)) { this.phoneShowPast = true; }
             this.phoneDay = date;
             // The pressed day is gone with the month it was in: focus goes to the line the
             // month folded to, which is what brings the month back.
             this.$nextTick(() => {
                 if (this.$refs.phoneFold) { this.$refs.phoneFold.focus({ preventScroll: true }); }
+                // In an embed the day is already right under the line (phoneGroups()), and
+                // scrolling to it would move the page around the frame.
+                if (this.embed) { return; }
                 const panel = document.getElementById('gk-day-' + date);
                 if (panel) { panel.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
             });
@@ -3416,6 +3702,9 @@ const calendarApp = createApp({
             } else {
                 this.selectedCategory = value;
             }
+            // An embed shows a picked day alone: the month comes back, or a chip with nothing on
+            // that day left an empty frame.
+            if (this.embed) { this.phoneDay = ''; this.embedMonthRows = EMBED_MONTH_ROWS; }
             // The chosen chip is brought into view: in a row that scrolls sideways, one picked
             // at its edge was half off the screen.
             const chip = clickEvent && clickEvent.currentTarget;
@@ -3476,9 +3765,11 @@ const calendarApp = createApp({
             const two = number => String(number).padStart(2, '0');
             return now >= end.getFullYear() + '-' + two(end.getMonth() + 1) + '-' + two(end.getDate()) + ' ' + two(end.getHours()) + ':' + two(end.getMinutes());
         },
+        // Sold out here on the row's day, or sold out on the other site, as its organizer says
+        // (sold_out_elsewhere, EventPrices::elsewhereCardFields()).
         rowSoldOut(event) {
             const date = this.rowDate(event);
-            return !!date && !this.rowSalesOver(event) && (event.sold_out_dates || []).includes(date);
+            return !!date && !this.rowSalesOver(event) && (!!event.sold_out_elsewhere || (event.sold_out_dates || []).includes(date));
         },
         rowLow(event) {
             const date = this.rowDate(event);
@@ -3506,7 +3797,7 @@ const calendarApp = createApp({
         // Sold somewhere else, at a price the owner typed: not beside a price of our own.
         rowSoldElsewhere(event) {
             return !!(event.registration_url && event.ticket_price != null && !event.is_password_protected
-                && !event.ticket_free && !event.rsvp_enabled && !event.ticket_from);
+                && !event.ticket_free && !event.rsvp_enabled && !event.ticket_from && !event.sold_out_elsewhere);
         },
         // What a row's button says (role/partials/guest-row): 'register', 'get_tickets',
         // 'tickets' or 'details'. Tickets sold somewhere else at a price the owner typed are
@@ -4135,6 +4426,7 @@ const calendarApp = createApp({
             this.pageYear = newYear;
             this.phoneDay = '';
             this.phoneShowPast = false;
+            this.embedMonthRows = EMBED_MONTH_ROWS;
             this.listDataLoaded = false;
             this.isLoadingEvents = true;
 
@@ -4155,9 +4447,13 @@ const calendarApp = createApp({
             }
 
             const cacheKeySuffix = month + '_' + year;
+            // Read once, for the key and the address alike: the cached copy drawn below can turn
+            // the city on (applyCityMeta()), and a city's payload was then stored under the key
+            // of the whole list.
+            const filterParams = this.fetchFilterParams();
             // The language is part of the key: without it, toggling EN/HE repainted the previous
             // language's names from cache before the fetch resolved.
-            const cacheKey = `es_cal_${this.route}_${this.subdomain}_${this.languageCode}_${cacheKeySuffix}`;
+            const cacheKey = `es_cal_${this.route}_${this.subdomain}_${this.languageCode}_${cacheKeySuffix}${filterParams}`;
 
             // Show cached data immediately if available
             try {
@@ -4172,6 +4468,7 @@ const calendarApp = createApp({
                         this.hasMorePastEvents = data.hasMorePastEvents || false;
                         this.listTruncated = !!data.truncated;
                         this.uniqueCategoryIds = data.filterMeta.uniqueCategoryIds;
+                        this.applyCityMeta(data);
                         this.isLoadingEvents = false;
                         this.onEventsReady();
                     }
@@ -4180,6 +4477,7 @@ const calendarApp = createApp({
                 // sessionStorage unavailable
             }
 
+            const seq = ++this.loadSeq;
             try {
                 let url;
                 if (this.route === 'home') {
@@ -4192,7 +4490,7 @@ const calendarApp = createApp({
                 const separator = url.includes('?') ? '&' : '?';
                 url += separator + 'month=' + month + '&year=' + year;
                 if (this.route === 'guest') {
-                    url += '&lang=' + encodeURIComponent(this.languageCode);
+                    url += '&lang=' + encodeURIComponent(this.languageCode) + filterParams;
                 }
 
                 this.loadFailed = false;
@@ -4202,6 +4500,10 @@ const calendarApp = createApp({
                     throw new Error('HTTP ' + response.status);
                 }
                 const data = await response.json();
+                // A later request (another city, another month) was made while this one was out.
+                if (seq !== this.loadSeq) {
+                    return;
+                }
 
                 this.allEvents = data.events;
                 this.eventsMap = data.eventsMap;
@@ -4210,6 +4512,8 @@ const calendarApp = createApp({
                 this.hasMorePastEvents = data.hasMorePastEvents || false;
                 this.listTruncated = !!data.truncated;
                 this.uniqueCategoryIds = data.filterMeta.uniqueCategoryIds;
+                this.applyCityMeta(data);
+                this.$nextTick(() => this.reloadForFilters());
 
                 // Cache for stale-while-revalidate on next visit
                 try {
@@ -4221,10 +4525,16 @@ const calendarApp = createApp({
             } catch (e) {
                 console.error('Failed to load calendar events:', e);
                 // Said on the page (data-load-failed), above whatever the cache could still draw.
-                this.loadFailed = true;
+                if (seq === this.loadSeq) {
+                    this.loadFailed = true;
+                }
             } finally {
-                this.isLoadingEvents = false;
-                this.onEventsReady();
+                // Only the latest request ends the loading: an overtaken one's would show the
+                // old events as loaded while the new ones are still on their way.
+                if (seq === this.loadSeq) {
+                    this.isLoadingEvents = false;
+                    this.onEventsReady();
+                }
             }
         },
         async fetchCalendarEvents(options = {}) {
@@ -4239,7 +4549,9 @@ const calendarApp = createApp({
                 return this.fetchCalendarEventsForMonth(this.pageMonth, this.pageYear);
             }
 
-            const cacheKey = `es_cal_${this.route}_${this.subdomain}_${this.languageCode}_list`;
+            // Read once, for the key and the address alike (fetchCalendarEventsForMonth()).
+            const filterParams = this.fetchFilterParams();
+            const cacheKey = `es_cal_${this.route}_${this.subdomain}_${this.languageCode}_list${this.listAnchor}${filterParams}`;
 
             // Show cached data immediately if available
             try {
@@ -4254,6 +4566,7 @@ const calendarApp = createApp({
                         this.hasMorePastEvents = data.hasMorePastEvents || false;
                         this.listTruncated = !!data.truncated;
                         this.uniqueCategoryIds = data.filterMeta.uniqueCategoryIds;
+                        this.applyCityMeta(data);
                         this.isLoadingEvents = false;
                         this.onEventsReady();
                     }
@@ -4262,6 +4575,7 @@ const calendarApp = createApp({
                 // sessionStorage unavailable
             }
 
+            const seq = ++this.loadSeq;
             try {
                 let url;
                 if (this.route === 'home') {
@@ -4275,8 +4589,12 @@ const calendarApp = createApp({
                 // List layout: omit month/year and request the unbounded (row-capped) upcoming set
                 // so future-month events load in one fetch instead of just the current month.
                 url += separator + 'list=1';
+                if (this.route === 'guest' && this.listAnchor) {
+                    const [anchorYear, anchorMonth] = this.listAnchor.split('-').map(Number);
+                    url += '&month=' + anchorMonth + '&year=' + anchorYear;
+                }
                 if (this.route === 'guest') {
-                    url += '&lang=' + encodeURIComponent(this.languageCode);
+                    url += '&lang=' + encodeURIComponent(this.languageCode) + filterParams;
                 }
 
                 this.loadFailed = false;
@@ -4286,6 +4604,10 @@ const calendarApp = createApp({
                     throw new Error('HTTP ' + response.status);
                 }
                 const data = await response.json();
+                // A later request (another city, another month) was made while this one was out.
+                if (seq !== this.loadSeq) {
+                    return;
+                }
 
                 this.allEvents = data.events;
                 this.eventsMap = data.eventsMap;
@@ -4294,6 +4616,8 @@ const calendarApp = createApp({
                 this.hasMorePastEvents = data.hasMorePastEvents || false;
                 this.listTruncated = !!data.truncated;
                 this.uniqueCategoryIds = data.filterMeta.uniqueCategoryIds;
+                this.applyCityMeta(data);
+                this.$nextTick(() => this.reloadForFilters());
 
                 this.listDataLoaded = true;
 
@@ -4307,11 +4631,51 @@ const calendarApp = createApp({
             } catch (e) {
                 console.error('Failed to load calendar events:', e);
                 // Said on the page (data-load-failed), above whatever the cache could still draw.
-                this.loadFailed = true;
+                if (seq === this.loadSeq) {
+                    this.loadFailed = true;
+                }
             } finally {
-                this.isLoadingEvents = false;
-                this.onEventsReady();
+                // Only the latest request ends the loading: an overtaken one's would show the
+                // old events as loaded while the new ones are still on their way.
+                if (seq === this.loadSeq) {
+                    this.isLoadingEvents = false;
+                    this.onEventsReady();
+                }
             }
+        },
+        // What a guest page's events request adds for the filters the server applies: the
+        // city, once a payload has said the list is too long to load whole (serverCities).
+        fetchFilterParams() {
+            if (this.route !== 'guest') return '';
+            return this.serverCities && this.selectedCity ? '&city=' + encodeURIComponent(this.selectedCity) : '';
+        },
+        // What a payload says about cities: every one the schedule has, where it could not send
+        // them all, and the one it holds.
+        applyCityMeta(data) {
+            this.serverCities = Array.isArray(data.cities) ? data.cities : null;
+            this.loadedCity = typeof data.city === 'string' ? data.city : '';
+        },
+        // Asks again where the events loaded are not the ones the filters need: a city chosen
+        // (or let go of) on a list too long to load whole, or dates past the last event of a
+        // list cut at its limit (and back). The list shows its loading state.
+        reloadForFilters() {
+            if (this.route !== 'guest' || this.tab === 'availability' || this.isLoadingEvents) return;
+            const anchor = this.currentView === 'list' ? this.wantedListAnchor : this.listAnchor;
+            const cityOff = !!this.serverCities && (this.selectedCity || '') !== this.loadedCity;
+            if (!cityOff && anchor === this.listAnchor) return;
+            this.listAnchor = anchor;
+            this.isLoadingEvents = true;
+            if (this.currentView === 'list') {
+                this.fetchCalendarEvents({ skipMonthFilter: true });
+            } else {
+                this.fetchCalendarEventsForMonth(this.pageMonth, this.pageYear);
+            }
+        },
+        // A City option's words: the city and its count (the server's, over every upcoming
+        // event, where the list is too long to load whole).
+        cityOptionText(city) {
+            const count = this.serverCities ? city.count : (this.eventCountByCity[city.key] || 0);
+            return city.label + ' (' + (count || 0) + ')';
         },
         updateUrlWithGroup(newGroupSlug) {
             // Only the path changes here, so carry the rest of the query string over rather
@@ -4334,6 +4698,10 @@ const calendarApp = createApp({
         }
     },
     created() {
+        // ?when= or ?start=&end=, as the server read them (role/partials/calendar).
+        if (this.route === 'guest') {
+            this.applyDates(ScheduleCalendarConfig.initialDates);
+        }
         this.leadFilterKeyAtLoad = this.leadFilterKey;
     },
     mounted() {

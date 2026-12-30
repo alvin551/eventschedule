@@ -104,7 +104,7 @@
         $ogLocaleMap = [
             'en' => 'en_US', 'es' => 'es_ES', 'de' => 'de_DE',
             'fr' => 'fr_FR', 'it' => 'it_IT', 'pt' => 'pt_BR', 'pt-PT' => 'pt_PT',
-            'he' => 'he_IL', 'nl' => 'nl_NL', 'ar' => 'ar_SA', 'et' => 'et_EE', 'ru' => 'ru_RU', 'ro' => 'ro_RO',
+            'he' => 'he_IL', 'nl' => 'nl_NL', 'ar' => 'ar_SA', 'et' => 'et_EE', 'ru' => 'ru_RU', 'ro' => 'ro_RO', 'tr' => 'tr_TR',
         ];
         $currentOgLocale = $ogLocaleMap[app()->getLocale()] ?? 'en_US';
     @endphp
@@ -282,10 +282,6 @@
     @include('partials.google-analytics')
 
     {{ $preload ?? '' }}
-    @if ($hp)
-        @include('marketing.partials.hp-head')
-    @endif
-
     @vite(array_merge([
         'resources/css/marketing-app.css',
         'resources/css/marketing.css',
@@ -311,6 +307,9 @@
             }
         </script>
     @endif
+
+    {{-- Every page has the daylight header and footer; the styles reach only inside an .es element. --}}
+    @include('marketing.daylight.head')
 
     @include('partials.theme-script', ['variants' => false])
 
@@ -340,7 +339,28 @@
         {{ __('accessibility.skip_to_main') }}
     </a>
 
-    @include('marketing.partials.header')
+    @if ($look === 'daylight')
+        {{-- One element carries the look: its colours, its type and everything it scopes. English
+             reads left to right whatever ?lang= says, because these pages are not translated. --}}
+        <div class="es page rich{{ $green ? ' green' : '' }}" dir="ltr" lang="en">
+            @include('marketing.daylight.header', ['active' => $page])
+            <main id="main-content" tabindex="-1">
+                {{ $slot }}
+            </main>
+            @include('marketing.daylight.footer')
+        </div>
+    @else
+    {{-- The same header and footer around a page of another build. The wrapper has no box of its own
+         (.es.bare), or the header would stick to it and not to the window. --}}
+    <div class="es rich bare" dir="ltr" lang="en">
+        {{-- The guides are Docs and an audience page is a use case; the rest are under no link. --}}
+        @include('marketing.daylight.header', ['active' => match (true) {
+            request()->routeIs('blog.*') => '',
+            request()->is('for-*') => 'usecases',
+            request()->is('docs*') => 'docs',
+            default => '',
+        }])
+    </div>
 
     {{-- overflow-x: clip so nothing inside can put a horizontal scrollbar on a
          phone. Marketing pages are full of things that legitimately sit outside
@@ -352,9 +372,8 @@
          CTA bar stays fixed (see CLAUDE.md on filter/transform and fixed). --}}
     <main id="main-content" class="[overflow-x:clip]">
         @if ($hp)
-            {{-- The house style (partials/hp-kit): everything it does is scoped to this element. --}}
+            {{-- The house style (resources/css/daylight-kit.css): everything it does is scoped to this element. --}}
             <div id="hp">
-                @include('marketing.partials.hp-kit')
                 {{ $slot }}
             </div>
         @else
@@ -362,7 +381,10 @@
         @endif
     </main>
 
-    @include('marketing.partials.footer')
+    <div class="es rich bare" dir="ltr" lang="en">
+        @include('marketing.daylight.footer')
+    </div>
+    @endif
 
     @include('partials.cookie-banner')
 

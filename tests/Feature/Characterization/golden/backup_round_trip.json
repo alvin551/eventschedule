@@ -120,7 +120,8 @@
                         "guest_page_settings": {
                             "show_next_event": true,
                             "page_mode": "list",
-                            "list_image_size": "large"
+                            "list_image_size": "large",
+                            "page_design": "classic"
                         },
                         "ticket_reminder_settings": {
                             "enabled": true,
@@ -197,6 +198,8 @@
                             "ticket_currency_code": "USD",
                             "ticket_price": null,
                             "ticket_price_max": null,
+                            "ticket_price_from": 0,
+                            "external_sale_state": null,
                             "coupon_code": null,
                             "coupon_discount": null,
                             "coupon_discount_type": null,
@@ -964,6 +967,8 @@
                             "ticket_currency_code": "USD",
                             "ticket_price": null,
                             "ticket_price_max": null,
+                            "ticket_price_from": 0,
+                            "external_sale_state": null,
                             "coupon_code": null,
                             "coupon_discount": null,
                             "coupon_discount_type": null,
@@ -1058,6 +1063,8 @@
                             "ticket_currency_code": "USD",
                             "ticket_price": null,
                             "ticket_price_max": null,
+                            "ticket_price_from": 0,
+                            "external_sale_state": null,
                             "coupon_code": null,
                             "coupon_discount": null,
                             "coupon_discount_type": null,
@@ -1152,6 +1159,8 @@
                             "ticket_currency_code": "USD",
                             "ticket_price": null,
                             "ticket_price_max": null,
+                            "ticket_price_from": 0,
+                            "external_sale_state": null,
                             "coupon_code": null,
                             "coupon_discount": null,
                             "coupon_discount_type": null,
@@ -2239,6 +2248,8 @@
                         "ticket_currency_code": "USD",
                         "ticket_price": null,
                         "ticket_price_max": null,
+                        "ticket_price_from": 0,
+                        "external_sale_state": null,
                         "coupon_code": null,
                         "coupon_discount": null,
                         "coupon_discount_type": null,
@@ -2350,6 +2361,8 @@
                         "ticket_currency_code": "USD",
                         "ticket_price": null,
                         "ticket_price_max": null,
+                        "ticket_price_from": 0,
+                        "external_sale_state": null,
                         "coupon_code": null,
                         "coupon_discount": null,
                         "coupon_discount_type": null,
@@ -2461,6 +2474,8 @@
                         "ticket_currency_code": "USD",
                         "ticket_price": null,
                         "ticket_price_max": null,
+                        "ticket_price_from": 0,
+                        "external_sale_state": null,
                         "coupon_code": null,
                         "coupon_discount": null,
                         "coupon_discount_type": null,
@@ -2572,6 +2587,8 @@
                         "ticket_currency_code": "USD",
                         "ticket_price": null,
                         "ticket_price_max": null,
+                        "ticket_price_from": 0,
+                        "external_sale_state": null,
                         "coupon_code": null,
                         "coupon_discount": null,
                         "coupon_discount_type": null,
@@ -2683,6 +2700,8 @@
                         "ticket_currency_code": "USD",
                         "ticket_price": null,
                         "ticket_price_max": null,
+                        "ticket_price_from": 0,
+                        "external_sale_state": null,
                         "coupon_code": null,
                         "coupon_discount": null,
                         "coupon_discount_type": null,
@@ -2858,7 +2877,8 @@
                         "created_at": "2031-03-14 10:00:00",
                         "updated_at": "2031-03-14 10:00:00",
                         "page_mode": "auto",
-                        "list_image_size": "large"
+                        "list_image_size": "large",
+                        "page_design": "classic"
                     }
                 ]
             },
@@ -3178,7 +3198,8 @@
                         "created_at": "2031-01-01 00:00:00",
                         "updated_at": "2031-03-14 10:00:00",
                         "origin": "restore",
-                        "held_at": null
+                        "held_at": null,
+                        "confirm_reminded_at": null
                     },
                     {
                         "id": "role_subscribers#3",
@@ -3194,7 +3215,8 @@
                         "created_at": "2031-01-03 00:00:00",
                         "updated_at": "2031-03-14 10:00:00",
                         "origin": "restore",
-                        "held_at": null
+                        "held_at": null,
+                        "confirm_reminded_at": null
                     }
                 ]
             },
@@ -4468,7 +4490,8 @@
                         "guest_page_settings": {
                             "show_next_event": true,
                             "page_mode": "list",
-                            "list_image_size": "large"
+                            "list_image_size": "large",
+                            "page_design": "classic"
                         },
                         "ticket_reminder_settings": {
                             "enabled": true,
@@ -4540,6 +4563,8 @@
                             "ticket_currency_code": "USD",
                             "ticket_price": null,
                             "ticket_price_max": null,
+                            "ticket_price_from": 0,
+                            "external_sale_state": null,
                             "coupon_code": null,
                             "coupon_discount": null,
                             "coupon_discount_type": null,
@@ -5276,6 +5301,8 @@
                             "ticket_currency_code": "USD",
                             "ticket_price": null,
                             "ticket_price_max": null,
+                            "ticket_price_from": 0,
+                            "external_sale_state": null,
                             "coupon_code": null,
                             "coupon_discount": null,
                             "coupon_discount_type": null,
@@ -5370,6 +5397,8 @@
                             "ticket_currency_code": "USD",
                             "ticket_price": null,
                             "ticket_price_max": null,
+                            "ticket_price_from": 0,
+                            "external_sale_state": null,
                             "coupon_code": null,
                             "coupon_discount": null,
                             "coupon_discount_type": null,
@@ -5464,6 +5493,8 @@
                             "ticket_currency_code": "USD",
                             "ticket_price": null,
                             "ticket_price_max": null,
+                            "ticket_price_from": 0,
+                            "external_sale_state": null,
                             "coupon_code": null,
                             "coupon_discount": null,
                             "coupon_discount_type": null,
@@ -6384,6 +6415,8 @@
                         "ticket_currency_code": "USD",
                         "ticket_price": null,
                         "ticket_price_max": null,
+                        "ticket_price_from": 0,
+                        "external_sale_state": null,
                         "coupon_code": null,
                         "coupon_discount": null,
                         "coupon_discount_type": null,
@@ -6495,6 +6528,8 @@
                         "ticket_currency_code": "USD",
                         "ticket_price": null,
                         "ticket_price_max": null,
+                        "ticket_price_from": 0,
+                        "external_sale_state": null,
                         "coupon_code": null,
                         "coupon_discount": null,
                         "coupon_discount_type": null,
@@ -6606,6 +6641,8 @@
                         "ticket_currency_code": "USD",
                         "ticket_price": null,
                         "ticket_price_max": null,
+                        "ticket_price_from": 0,
+                        "external_sale_state": null,
                         "coupon_code": null,
                         "coupon_discount": null,
                         "coupon_discount_type": null,
@@ -6717,6 +6754,8 @@
                         "ticket_currency_code": "USD",
                         "ticket_price": null,
                         "ticket_price_max": null,
+                        "ticket_price_from": 0,
+                        "external_sale_state": null,
                         "coupon_code": null,
                         "coupon_discount": null,
                         "coupon_discount_type": null,
@@ -6892,7 +6931,8 @@
                         "created_at": "2031-03-14 10:00:00",
                         "updated_at": "2031-03-14 10:00:00",
                         "page_mode": "auto",
-                        "list_image_size": "large"
+                        "list_image_size": "large",
+                        "page_design": "classic"
                     }
                 ]
             },
@@ -8325,7 +8365,8 @@
                         "guest_page_settings": {
                             "show_next_event": true,
                             "page_mode": "list",
-                            "list_image_size": "large"
+                            "list_image_size": "large",
+                            "page_design": "classic"
                         },
                         "ticket_reminder_settings": {
                             "enabled": true,
@@ -8397,6 +8438,8 @@
                             "ticket_currency_code": "USD",
                             "ticket_price": null,
                             "ticket_price_max": null,
+                            "ticket_price_from": 0,
+                            "external_sale_state": null,
                             "coupon_code": null,
                             "coupon_discount": null,
                             "coupon_discount_type": null,
@@ -9133,6 +9176,8 @@
                             "ticket_currency_code": "USD",
                             "ticket_price": null,
                             "ticket_price_max": null,
+                            "ticket_price_from": 0,
+                            "external_sale_state": null,
                             "coupon_code": null,
                             "coupon_discount": null,
                             "coupon_discount_type": null,
@@ -9227,6 +9272,8 @@
                             "ticket_currency_code": "USD",
                             "ticket_price": null,
                             "ticket_price_max": null,
+                            "ticket_price_from": 0,
+                            "external_sale_state": null,
                             "coupon_code": null,
                             "coupon_discount": null,
                             "coupon_discount_type": null,
@@ -9321,6 +9368,8 @@
                             "ticket_currency_code": "USD",
                             "ticket_price": null,
                             "ticket_price_max": null,
+                            "ticket_price_from": 0,
+                            "external_sale_state": null,
                             "coupon_code": null,
                             "coupon_discount": null,
                             "coupon_discount_type": null,
@@ -10291,6 +10340,8 @@
                         "ticket_currency_code": "USD",
                         "ticket_price": null,
                         "ticket_price_max": null,
+                        "ticket_price_from": 0,
+                        "external_sale_state": null,
                         "coupon_code": null,
                         "coupon_discount": null,
                         "coupon_discount_type": null,
@@ -10402,6 +10453,8 @@
                         "ticket_currency_code": "USD",
                         "ticket_price": null,
                         "ticket_price_max": null,
+                        "ticket_price_from": 0,
+                        "external_sale_state": null,
                         "coupon_code": null,
                         "coupon_discount": null,
                         "coupon_discount_type": null,
@@ -10513,6 +10566,8 @@
                         "ticket_currency_code": "USD",
                         "ticket_price": null,
                         "ticket_price_max": null,
+                        "ticket_price_from": 0,
+                        "external_sale_state": null,
                         "coupon_code": null,
                         "coupon_discount": null,
                         "coupon_discount_type": null,
@@ -10624,6 +10679,8 @@
                         "ticket_currency_code": "USD",
                         "ticket_price": null,
                         "ticket_price_max": null,
+                        "ticket_price_from": 0,
+                        "external_sale_state": null,
                         "coupon_code": null,
                         "coupon_discount": null,
                         "coupon_discount_type": null,
@@ -10799,7 +10856,8 @@
                         "created_at": "2031-03-14 10:00:00",
                         "updated_at": "2031-03-14 10:00:00",
                         "page_mode": "auto",
-                        "list_image_size": "large"
+                        "list_image_size": "large",
+                        "page_design": "classic"
                     }
                 ]
             },
@@ -11107,7 +11165,8 @@
                         "created_at": "2031-01-01 00:00:00",
                         "updated_at": "2031-03-14 10:00:00",
                         "origin": "restore",
-                        "held_at": null
+                        "held_at": null,
+                        "confirm_reminded_at": null
                     },
                     {
                         "id": "role_subscribers#3",
@@ -11123,7 +11182,8 @@
                         "created_at": "2031-01-03 00:00:00",
                         "updated_at": "2031-03-14 10:00:00",
                         "origin": "restore",
-                        "held_at": null
+                        "held_at": null,
+                        "confirm_reminded_at": null
                     }
                 ]
             },
@@ -12232,6 +12292,7 @@
                 "subdomain": "one",
                 "name": "One",
                 "type": "venue",
+                "type_label": "Venue",
                 "events": 3,
                 "tickets": 3,
                 "sales": 4,
@@ -12242,6 +12303,7 @@
                 "subdomain": "two",
                 "name": "Two",
                 "type": "curator",
+                "type_label": "Curator",
                 "events": 2,
                 "tickets": 0,
                 "sales": 0,
@@ -12252,6 +12314,7 @@
                 "subdomain": "unknown",
                 "name": "Unknown",
                 "type": "talent",
+                "type_label": "Event schedule",
                 "events": 0,
                 "tickets": 0,
                 "sales": 0,
@@ -12262,6 +12325,7 @@
                 "subdomain": "unknown",
                 "name": "Unknown",
                 "type": "talent",
+                "type_label": "Event schedule",
                 "events": 0,
                 "tickets": 0,
                 "sales": 0,

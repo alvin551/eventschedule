@@ -7,14 +7,15 @@ before and after the deploy, what to watch, and how to undo it.
 Selfhosted installs are unaffected by everything here. Cutting the GitHub release that
 selfhosters update from is a **separate, later act** - see [Selfhost release](#selfhost-release).
 
-## Frozen: production stays on `b2a26cacd` until the refactor is proven on selfhost (owner, 2026-11-30)
+## Production runs the `hosted` branch, and it moves only with the owner's go-ahead (since 2026-12-20)
 
-`main` carries the refactor campaign (`docs/REFACTOR_PLAN.md`). The owner wants none of it on the hosted install until selfhost installs have run it well, so production stays on `b2a26cacd` ("Security: Laravel 12.74.0 and Symfony 7.4.24/25 for the November advisories", deployed 2026-11-28 16:39 UTC) and the `hosted` branch on GitHub points there.
+The freeze of 2026-11-30 ended with the deploy of 2026-12-20: production runs the refactor campaign. Since 2026-12-30 `hosted` points at `bd4232dc2`: `d84d09c9d` (v1.0.161, tagged `hosted-before-2026-12-30`), a commit of `main`, and six fixes picked over from `main` (`e87d14966` to `cf0e9ccb4` there), about what a schedule may do with an event it only lists. The next deploy of `main` holds them too, so it is not a fast-forward of `hosted` (`9c8ed63c3` before `d84d09c9d` is tagged `hosted-before-2026-12-29`, `cbf0c8f6a` before that `hosted-before-2026-12-28c`, `30319a564` before that `hosted-before-2026-12-28b`, `89026a275` before that `hosted-before-2026-12-28`, `063070263` before that `hosted-before-2026-12-27`, `64f53d245` before that `hosted-before-2026-12-26b`, and `e0e5d7660` before that `hosted-before-2026-12-26`). From 2026-12-25 it was `e0e5d7660`: `e795f6a24` (tagged `hosted-before-2026-12-25`) plus the seven marketing pages in a new look and a fix to the chat button beside them, `e29a2d044` and `cbe6e94d1` on `main`, picked over so that the sign-in pages, the confirmation reminder and the schedule form's refactor did not ship with it. From 2026-12-23 it was `e795f6a24` (`266a01d36` plus the homepage test, a curator's remove button, the guide, the homepage of each sign-up on `/admin/dashboard` and the fan content API's rule, which are `c7171187b`, `f581f185c`, `4489f4260`, `0d87fe2f9`, `a4af91696` and `ca41cb701` on `main`: picked over so that the schedule form's refactor on `main` did not ship with them; the commits before it are tagged `hosted-before-2026-12-23c` (`0c1c50900`), `hosted-before-2026-12-23b` (`d5202f971`), `hosted-before-2026-12-23` (`266a01d36`), `hosted-before-2026-12-22d` (`43c88982a`), `hosted-before-2026-12-22c` (`daacfadc0`), `hosted-before-2026-12-22b` (`98cd471a5`), `hosted-before-2026-12-22` (`187d406bb`), `hosted-before-2026-12-21d` (`77b6c9b8f`), `hosted-before-2026-12-21c` (`fe18fe884`), `-21b` (`60a725032`) and `hosted-before-2026-12-21` (`ff4adde0c`)). Before that it pointed at `ff4adde0c`, which is `main`'s `7a8d70e88` (rehearsed in hosted mode, CI green three times, deployed 2026-12-20 05:05 UTC) plus the OpenAI model fix of issue #150 (deployed 07:20 UTC). The commit before it is tagged `hosted-before-2026-12-20`.
 
-- **Do not deploy `main`.** The app spec builds `main` (`deploy_on_push` is off), so the Deploy button or `POST /v2/apps/$APP/deployments` would ship the whole campaign.
-- **A hotfix** is a commit on `hosted`, written against that code and tested in a worktree of `hosted` (`git worktree add <dir> origin/hosted`). If `main` has the same bug, it gets its own fix there too: never merge `main` into `hosted`.
-- **Deploying a hotfix** needs the app spec's `branch` for both components (`eventschedule` and `scheduler`) set to `hosted`, which is a production config change: only with the owner's go-ahead, then a `POST /deployments` with `{}` (a spec PUT redeploys the commit already built, see the memory about that), then `/up`. Set it back to `main` when the freeze is lifted.
-- **Lifting the freeze** is the owner's call, after selfhost releases carrying the campaign have been out long enough. The first deploy after it is a large one: read every "Unreleased" section below and the Campaign Log's migrations first.
+- **The app spec builds `hosted`** for both components (`eventschedule` and `scheduler`), with `deploy_on_push` off, so a push to `hosted` deploys nothing by itself. The spec is not changed to deploy: a spec PUT can redeploy the commit already built.
+- **A deploy:** pick a `main` commit whose CI is green; tag the current `hosted` commit (`hosted-before-<date>`) and push the tag; `git push origin "<sha>:refs/heads/hosted" "--force-with-lease=refs/heads/hosted:<old sha>"` (quoted, with a variable written `"${NEW}:refs/..."`: zsh reads a bare `$NEW:r` as a modifier and the push fails); `POST /v2/apps/$APP/deployments` with `{}`; read each component's build log for the PHP version it installed (the buildpack takes the newest PHP that composer's `^8.2` allows, so a new PHP minor can arrive with any deploy); wait for ACTIVE; then the checks under "Every deploy". The web container's run command migrates.
+- **A rollback:** DigitalOcean's rollback to the previous deployment, then move `hosted` back to the tag. Never `migrate:rollback` production: each migration is written so the commit before it runs on the new schema.
+- **A hotfix:** fix it on `main` first. When `main` holds work that is not ready to ship, cherry-pick the fix onto the `hosted` commit, test it in a worktree of that commit (tests run on CI for `main` only), and deploy that. Every deploy, hotfix or not, needs the owner's go-ahead.
+- **The sections headed "Released" below** were all live by 2026-12-20 (the Participants tab and the closed selfhost support intake went live that day, the rest earlier). What 17 of the 18 migrations of 2026-12-20 added has no section of its own: FAQ, selfhost support, sign-up review, first-event tried, vendor-map layouts and switch-off, federation welcome, poll votes, new-event settings, ticket price max/from/state, interest stamps and the translation requeue.
 
 ## Using this file
 
@@ -32,6 +33,20 @@ pre-flight, P9 to P11 are v1.0.132's, and steps 1 to 9 are v1.0.130's runbook.
 
 | Version | Tagged | What it needs from you |
 |---|---|---|
+| Released: six fixes: the venue and performer search answers only a search, and a schedule's newsletter, backup, calendar and deletion keep to the events it takes part in (2026-12-30) | live 2026-12-30, afternoon | Nothing, no migration; a curator's newsletter to ticket buyers reaches only those of its own events, and its backup holds the public part of the events it lists |
+| Released: v1.0.161: a cancelled or paid booking, order or Invoice Ninja invoice is settled once and its seats come back, sign-up codes and guest forms count wrong tries together, a folder install no longer loops between its two addresses, and the web and the API write through one path (2026-12-29) | live 2026-12-29, evening | Nothing, no migration; "my code does not work" may be five wrong tries for that address: asking for a new code clears it |
+| Released: one address opens at most 120 schedule, event and blog pages a minute (`LimitGuestPages`), a deleted sale is in none of the admin revenue figures, the schedule form's script in modules (2026-12-28) | live 2026-12-28, evening | Nothing, no migration. `GUEST_PAGES_PER_MINUTE` in the app spec changes the limit, 0 turns it off; after: count the 429s in the web component's request log; "Guest page limit reached", with what the visitor called itself, is in the container's own `storage/logs/laravel.log`, which each deploy empties |
+| Released: "View demo" opens the demo schedule, not the homepage; v1.0.160 (2026-12-28) | live 2026-12-28, midday | Nothing, no migration |
+| Released: a guest page's view counts when a browser has the page open (`GuestViewBeacon`), and the privacy policy says so; PHP packages with known security issues updated (Laravel 12.78.0); a schedule somebody runs is no longer deleted with its only event (2026-12-28) | live 2026-12-28 | Nothing, no migration; tell customers who ask that totals fall from that day; `guest_views_confirmed_since` in `settings` holds the day |
+| Released: a proxy's folder header is ignored on hosted, webhooks through the API and three about the schedule itself, the embedded calendar's fixes (2026-12-27) | live 2026-12-27 | Nothing, no migration |
+| Released: the new look on every marketing page, the guides and the blog; no comparison with other selfhosted projects; the longer plain event list on schedule pages; the health check's fix; App Update's words for the published Docker image (2026-12-26) | live 2026-12-26, evening | Nothing, no migration; after: look at `/about`, a `/for-*` page and a guide on a phone, and at the chat button beside them |
+| Released: everything on `main`: the sign-in pages in their new look, one reminder to confirm a sign-up, one list of throwaway mail domains, the block list at checkout, and the schedule form's refactor (2026-12-26) | live 2026-12-26 | One migration (in the start command: `role_subscribers.confirm_reminded_at`); after: the Scheduler card lists `remind-unconfirmed-subscribers`, whose first run mails the unconfirmed sign-ups of the last week, once each |
+| [Released](#released-seven-marketing-pages-in-a-new-look-and-one-homepage-2026-12-25) | live 2026-12-25 | Nothing; after: purge `/`, `/features`, `/pricing`, `/use-cases`, `/selfhost` and `/docs`, or wait ten minutes |
+| [Released](#released-the-homepage-tested-against-the-one-before-it-and-a-curators-remove-button-2026-12-23) | live 2026-12-23 | Nothing; after: purge `/`, look at `/?home=new` and `/?home=old`, and check that `/admin/growth` counts two pages from zero |
+| [Released](#released-the-film-and-the-features-are-back-on-the-homepage-2026-12-22) | live 2026-12-22 | Nothing; after: purge `/` |
+| [Released](#released-the-homepage-leads-on-selling-again-2026-12-22) | live 2026-12-22 | Nothing; after: purge `/` |
+| [Released](#released-the-homepages-lit-name-in-one-place-2026-12-22) | live 2026-12-22 | Nothing; after: purge `/` |
+| [Released](#released-the-homepage-written-again-2026-12-22) | live 2026-12-22 | `migrate` (one column); before: note the Homepage test card's numbers; after: purge `/`, then try the page on a phone |
 | [Unreleased](#unreleased-the-participants-tab-booking-details-issue-142-2026-11-28) | not yet | One migration (in the start command); check the Space grants no public read; after: upload a PDF on a test venue's participant and refuse a 6 MB file |
 | [Unreleased](#unreleased-guest-portal-redesign-2026-11-22) | not yet | One migration (in the start command); after: look at a schedule page, an event page and a checkout on a phone and a laptop |
 | [Unreleased](#unreleased-other-sites-on-browse-the-homepage-test-against-a-new-page-no-jquery-2026-11-18) | not yet | One migration (in the start command); before: check the site's custom header and footer code for jQuery; after: purge `/` at the edge, look at `/?home=new`, `/browse` and `/admin` |
@@ -115,7 +130,106 @@ included.
 A new secret goes in the console as an **encrypted, app-level** variable, never in a stored spec
 file.
 
-## Unreleased: the Participants tab, booking details (issue #142, 2026-11-28)
+## Released: seven marketing pages in a new look, and one homepage (2026-12-25)
+
+No migration, no env var.
+
+**What ships.**
+- `/`, `/features`, `/pricing`, `/use-cases`, `/selfhost`, `/docs` and `/browse` are drawn anew, light and dark, with a header and a footer of their own (`resources/views/marketing/daylight`, `resources/css/daylight.css`). Every other marketing page keeps the look it had.
+- The test between two homepages is over and everybody sees the one page. `/?home=new` and `/?home=old` still answer, both with it. The old and new counts on `/admin/dashboard`'s Sign-ups panel go with the test.
+- A plan's button on `/pricing` carries the plan to sign-up.
+
+**After.** The edge keeps the old pages for up to ten minutes, or purge the seven addresses.
+
+The support chat is off on a developer's machine, so look at its button on the live pages: the first deploy drew it as a tall blue blob for some forty minutes, because the look's `.group` reached it (`DaylightPagesTest` holds that now).
+
+**Undo.** Move `hosted` back to `hosted-before-2026-12-25` and deploy; nothing in the database changed.
+
+## Released: the homepage tested against the one before it, and a curator's remove button (2026-12-23)
+
+No migration, no env var.
+
+**What ships.**
+- Half the visitors to `/` see the homepage written in 2026-12 and half the one that ran before it, on one address (`HeroExperiment::PAIR_ROUND`, `pair_lights` and `pair_classic`). Both pages are in the one document and the browser draws one of them, because the edge caches `/` by its address alone; how is in `docs/CACHING.md`. A visitor with no script, a crawler included, gets the new page.
+- `/?home=new` and `/?home=old` show one page whoever is looking and count nothing: they are the addresses to hand to somebody.
+- A curator can take an event it only lists off its own calendar: "Remove from schedule" on the event's card, in a day's list and in a phone's list of the Schedule tab. The event itself is not touched, and one that came through a source stays off.
+
+**After.** Purge `/` at the edge. Open both addresses above. `/admin/growth` shows a card with two pages counting from zero; the counts of the page that ran alone since 2026-12-22 are not part of it. Its looks are 4, 7 and 10 weeks from the first visitor, and nothing ends by itself: the card's button ends it.
+
+**Undo.** Ending the test on `/admin/growth` leaves one page for everybody, with no deploy.
+
+## Released: the film and the features are back on the homepage (2026-12-22)
+
+**What ships:** two sections after the ticket fees. The silent half-minute film plays while it is on
+screen (the files were still in `public/videos`), and pressing it opens the three-minute tour; the
+features stand below it as Plan, Promote and Sell, then twelve more by name, each a link to its page.
+No migration, no env. After: purge `/` in Cloudflare (or wait ten minutes).
+
+## Released: the homepage leads on selling again (2026-12-22)
+
+**What ships:** the headline is "Promote and sell from your event calendar" once more, over the new
+page, and the ticket fees stand right after the example page. The homepage's numbers are counted under
+a new key, `lights_sell`. No migration, no env. After: purge `/` in Cloudflare (or wait ten minutes).
+
+## Released: the homepage's lit name in one place (2026-12-22)
+
+**What ships:** the name is lit on the example page only, which moves up into the first screen under
+the headline and the box; the header and the close have none, and the place kept for theirs among the
+real events is a flat colour. Names and colours no longer change by themselves. "Save the picture" is
+gone with the sign it saved. No migration, no env. After: purge `/` in Cloudflare (or wait ten minutes).
+
+## Released: the homepage, written again (2026-12-22)
+
+**What ships:** a new `/`. The visitor's name is lit up as a sign (WebGL, with a plain
+glow where there is none), and that name and its light run through a working example of their page,
+a row of real upcoming events with a place for theirs at its end, and what a night's tickets cost on
+four platforms, with sliders for how many and at what price. Every sign-up button says "Start free",
+the header's included (on `/` only). Name and light ride the sign-up link and are what a first
+schedule starts as (`?schedule=`, `?look=`, session `signup_schedule_look`). Both pages of the homepage test and the
+looping reel are gone, and the test is a baseline again, under a new key (`home_lights`, `lights_sell` since the evening).
+
+**Before the deploy:** note the numbers on the "Homepage test" card on `/admin/growth`: it shows
+only current variants, so the page round's two rows leave it.
+
+**Also new:** a flyer can be dropped on the page. AI reads it, the example becomes their page in the
+flyer's colours, and "Start free" takes it through sign-up to a live schedule with the event on it.
+A schedule's page and its event pages have two designs (Style > Page design): Bold, the one on the homepage, and Calm,
+the page as it was. Every schedule that exists stays Calm; a sign-up from the homepage starts in the
+design it was looking at. The preview is a dark page in both, whatever the site around it is, as a
+new schedule is by itself.
+
+**Migration:** `2026_12_22_000000_add_page_design_to_guest_page_settings` (one column, small table).
+**Env, optional:** `MARKETING_FLYER_READS_PER_DAY` (300): how many flyers AI reads a day for everybody
+together; 0 switches the reading off and leaves the page working.
+
+**After the deploy:**
+1. Purge `/` in Cloudflare (or wait ten minutes).
+2. On a phone and a laptop, signed out: type a name, change what is on and the look, press Tickets,
+   then the button. The sign-up address carries `schedule=` and `look=`.
+3. Drop a flyer, press Start free, sign up with a new address and save: the schedule is public with
+   the event and the flyer on it. `/admin/usage` counts one flyer reading.
+4. `/admin/growth`: the card shows one headline as a baseline, counting from zero.
+5. Look at the events under "Already in lights.": they are picked by rule (`StreetPick`), from
+   what `/browse` may show. An admin has Hide event and Hide schedule on each. A flyer's shape has to
+   be recorded for it to stand there, and with fewer than three that fit the section is not printed.
+
+**Watch:** signups per visitor on that card against the figure noted before, over two full weeks.
+
+*Undo:* console rollback. The old pages and their counts come back as they were.
+
+## Released: the selfhost support intake stays closed (2026-12-17)
+
+**What ships:** the nexus's half of selfhost support (`Api\SelfhostSupportController`, the
+`/api/selfhost-support/*` routes that selfhosted installs' servers call) is closed unless
+`SELFHOST_SUPPORT_ACCEPTING=true` is in the app spec: every route answers 404, and an install that
+asks hides its Support page for a day and points its admin at the support email. Until 2026-12-17
+it defaulted to open. Nothing changes at deploy: no install has the install side switched on
+(`SELFHOST_SUPPORT_CHAT` is off by default).
+
+**To launch it:** add `SELFHOST_SUPPORT_ACCEPTING=true` to the app spec, then deploy. To close it
+again, remove the variable (never save it blank).
+
+## Released: the Participants tab, booking details (issue #142, 2026-11-28)
 
 **What ships:** a Participants tab on a schedule's admin pages, shown only where its own events
 name participants (`App\Services\Participants`, `/docs/managing-schedules#participants`): the
@@ -143,7 +257,7 @@ decide whether this one needs the policy-change notice.
 **After:** on a test venue with an act on one of its events, open Participants, upload a PDF and
 open it, try a 6 MB file (refused with the advice to add a link), and add a link.
 
-## Unreleased: vendor map for markets, fairs and expos; "Event schedule" in the UI (2026-11-23)
+## Released: vendor map for markets, fairs and expos; "Event schedule" in the UI (2026-11-23)
 
 **What ships:**
 - **"Talent" leaves the UI:** the standard schedule type reads "Event schedule" (code, database,
@@ -172,7 +286,7 @@ copies (`vmthumb_*`, `vmpic_*`) are written public, as other images are.
 venue, draw two spots, open `/{schedule}/map` on a phone; check `/admin/queue` shows the two new
 scheduler entries running.
 
-## Unreleased: guest portal redesign (2026-11-22)
+## Released: guest portal redesign (2026-11-22)
 
 **What ships:**
 - **Every public page on one stage** (`partials/guest-stage-styles`): the schedule, event, ticket,
@@ -196,7 +310,7 @@ default on `guest_page_settings` (a small table). Runs in the start command.
 **After:** look at a schedule page, an event page and a checkout on a phone and on a laptop, in the
 visitor's light and dark.
 
-## Unreleased: other sites on /browse, the homepage test against a new page, no jQuery (2026-11-18)
+## Released: other sites on /browse, the homepage test against a new page, no jQuery (2026-11-18)
 
 **What ships:**
 - **Events from other sites stand on the `/browse` wall** among this site's own, marked with a globe
@@ -235,7 +349,7 @@ column on `federated_events` (a small table). Runs in the start command.
 *Undo:* console rollback. A rollback puts `promote_sell` back as the one headline; the round's
 counts stay under its keys.
 
-## Unreleased: federation address moves, network search and the home schedule (2026-11-18)
+## Released: federation address moves, network search and the home schedule (2026-11-18)
 
 **What ships:**
 - **An approved install that changes its address stays listed.** A push or a registration from
@@ -262,7 +376,7 @@ counts stay under its keys.
 
 *Undo:* console rollback. Addresses adopted meanwhile stay adopted; that is the record being right.
 
-## Unreleased: promoter links (2026-11-11)
+## Released: promoter links (2026-11-11)
 
 **What ships:** a Promoters tab on each schedule (Pro; owners and admins): a link per promoter,
 `?via=CODE` on any of the schedule's guest pages, with clicks, tickets, revenue and an optional
@@ -276,7 +390,7 @@ marketing consent.
   indexed `sales.promoter_link_id` (no foreign key). Adding the index builds it online on
   MySQL 8 (in place, concurrent reads and writes), so `sales` is not copied or locked.
 
-## Unreleased: donations at checkout (2026-11-11)
+## Released: donations at checkout (2026-11-11)
 
 **What ships:** Tickets > Checkout gains "Ask for a donation at checkout" (Pro): up to three
 suggested amounts, an optional own amount and a line above them; buyers add a donation under
@@ -289,7 +403,7 @@ on, so nothing changes for anyone at deploy.
   switch, a 120-character line) and a nullable `sales.donation_amount`. Both are columns added at
   the end with defaults or NULL, which MySQL 8 does in place without copying the tables.
 
-## Unreleased: Apple Wallet passes (2026-11-11)
+## Released: Apple Wallet passes (2026-11-11)
 
 **What ships:** "Add to Apple Wallet" beside Google's button (ticket page under the QR code, order
 page, confirmation and reminder emails), a signed `.pkpass` built on tap. **Off until configured**:
@@ -304,7 +418,7 @@ are licensed per developer account and must never be committed to this public re
 folder is in `.gitignore`), and the app platform builds from git. Then add a pass from a real
 ticket on an iPhone and scan it at `/scan`.
 
-## Unreleased: ticket reminders (2026-11-10)
+## Released: ticket reminders (2026-11-10)
 
 **What ships:**
 - `app:send-ticket-reminders`, hourly on both rails: one email to every paid sale (tickets, free
@@ -335,7 +449,7 @@ and staggered 50 every 15 seconds; the rest follow on the next hourly runs.
 - To stop every reminder at once without a rollback, set `TICKET_REMINDERS=false` in the app spec
   (app-level, both components) and redeploy.
 
-## Unreleased: a custom domain's main address (2026-10-22)
+## Released: a custom domain's main address (2026-10-22)
 
 **What ships:**
 - In Direct mode an owner picks the main address (Schedule > Settings, the custom domain block,
@@ -363,7 +477,7 @@ links still answer on the custom domain. Then set it back if it was a test.
 
 **Undo:** a rollback leaves the table unread; every Direct domain is its own main address again.
 
-## Unreleased: backgrounds on a window-sized layer, and Aurora (2026-10-22)
+## Released: backgrounds on a window-sized layer, and Aurora (2026-10-22)
 
 **What ships:**
 - A schedule's gradient or picture background is drawn on a layer fixed to the window
@@ -407,7 +521,7 @@ code has no `aurora` branch) until they are switched back to another type; nothi
 **Selfhost:** a backup taken after this release that holds an Aurora schedule cannot be restored
 on an older install (the enum value is missing). Update first.
 
-## Unreleased: the admin Dashboard is the live view (2026-10-22)
+## Released: the admin Dashboard is the live view (2026-10-22)
 
 **What ships:**
 - `/admin/dashboard` is what `/admin/realtime` was (the live view), with a short Revenue card in
@@ -432,7 +546,7 @@ on an older install (the enum value is missing). Update first.
 
 No migration, no env var.
 
-## Unreleased: whole-page rounds for the homepage test (2026-11-16, 2026-11-18)
+## Released: whole-page rounds for the homepage test (2026-11-16, 2026-11-18)
 
 **What ships:** the machinery for testing two whole homepages (`App\Services\Marketing\HeroExperiment`: both
 pages in one document, the browser showing one, an even split that nothing ends by itself, and a
@@ -441,7 +555,7 @@ saved a schedule and an event). It was built for a light copy of today's page, w
 live and is gone; the round it runs is the one in the entry above. Needs `npm run build` (one line
 in `marketing-home.js` keeps a hidden film from downloading). No migration, no env var.
 
-## Unreleased: homepage pass, one headline (2026-10-22)
+## Released: homepage pass, one headline (2026-10-22)
 
 **What ships:**
 - **One headline.** The homepage test serves `promote_sell` ("Promote and sell / from your event
@@ -472,7 +586,7 @@ in `marketing-home.js` keeps a hidden film from downloading). No migration, no e
 4. View-source on the signed-out homepage after the edge copy expires (about 20 minutes, up to 2
    hours, `docs/CACHING.md`): the picker's `var variants` should hold `promote_sell` alone.
 
-## Unreleased: calendar syncs that published a private calendar (2026-10-18)
+## Released: calendar syncs that published a private calendar (2026-10-18)
 
 A standing Google, Outlook or CalDAV sync put everything it read straight onto a schedule's
 public page, and one schedule published somebody's whole work calendar that way (dial-in codes,
@@ -547,7 +661,7 @@ lines that started with this release.
 **Undo:** a console rollback restores the code; the tables can stay. Events already hidden stay
 drafts (the review page is gone with the rollback, so publish them from their own form).
 
-## Unreleased: boost partners, appointment hosts and the appointment API (2026-10-15)
+## Released: boost partners, appointment hosts and the appointment API (2026-10-15)
 
 Everything on `main` from 2026-10-15 for one partner network (its name stays out of this repo),
 built as one piece of work. Nothing changes for any existing account until a platform admin

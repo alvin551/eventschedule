@@ -30,8 +30,8 @@ use Illuminate\Support\Facades\Notification;
  * the schedule and decided the caller owns it; this holds the teardown both repeated, in the order
  * the form ran it: the subscription first (a Stripe failure refuses, nothing touched), the pictures,
  * the sponsor logos, a direct custom domain given back to DigitalOcean, the calendar hooks, a
- * performer's events nobody else is on, the analytics, the audit row, the boosts, the installment
- * plans of the schedule's sales, then the row, the members' mail and the owner's push.
+ * performer's own events nobody else plays, the analytics, the audit row, the boosts, the installment
+ * plans of its own events' sales, then the row, the members' mail and the owner's push.
  *
  * Both doors do all of it: the owner decided (2026-12-01) that a delete through the API is the
  * website's Delete. Until then the API kept the row and released its address
@@ -194,12 +194,12 @@ final class DeleteSchedule
         }
     }
 
-    /** A performer's events that nobody else is on. */
+    /** A performer's own events with no other performer. An event somebody else owns only loses this one. */
     private function deleteOrphanedEvents(Role $role): void
     {
         // Prevent orphaned events
         if ($role->isTalent()) {
-            $events = $role->events()->with('roles')->get();
+            $events = $role->ownEvents()->with('roles')->get();
             foreach ($events as $event) {
                 if ($event->members()->count() == 1) {
                     $event->delete();
@@ -228,7 +228,7 @@ final class DeleteSchedule
         ));
     }
 
-    /** The installment plans of its events' sales. */
+    /** The installment plans of its own events' sales. An event somebody else owns goes on, and so does what its buyers owe. */
     private function stopInstallments(Role $role): void
     {
         // Stop off-session installment charges before the schedule goes away.
@@ -238,7 +238,7 @@ final class DeleteSchedule
         // owner can no longer even see them to stop the charges. Same discipline as the boost
         // loop directly above: unwind live money before deleting.
         try {
-            $saleIds = Sale::whereIn('event_id', $role->events()->pluck('events.id'))
+            $saleIds = Sale::whereIn('event_id', $role->ownEvents()->pluck('events.id'))
                 ->where('is_deleted', false)
                 ->pluck('id');
 

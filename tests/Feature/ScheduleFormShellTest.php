@@ -40,10 +40,20 @@ class ScheduleFormShellTest extends TestCase
 
     private function formHtml(User $user, Role $role): string
     {
-        // The form's script is a module since F2a (docs/REFACTOR_PLAN.md): what these tests read of
-        // it is read from resources/js/pages/role-edit.js, after the page it ran on.
+        // The form's script is a module since F2a (docs/REFACTOR_PLAN.md), and its widgets modules of
+        // their own since F2b: what these tests read of it is read from resources/js/pages/role-edit.js
+        // and resources/js/pages/role-edit/*.js, after the page it ran on.
         return $this->actingAs($user)->get(route('role.edit', ['subdomain' => $role->subdomain]))->assertOk()->getContent()
-            ."\n".file_get_contents(resource_path('js/pages/role-edit.js'));
+            ."\n".self::formScript();
+    }
+
+    /** The form's script: its entry, then each widget's module. */
+    public static function formScript(): string
+    {
+        $files = glob(resource_path('js/pages/role-edit/*.js')) ?: [];
+        sort($files);
+
+        return implode("\n", array_map('file_get_contents', array_merge([resource_path('js/pages/role-edit.js')], $files)));
     }
 
     /** @return array{0: User, 1: Role, 2: string} */
@@ -53,6 +63,22 @@ class ScheduleFormShellTest extends TestCase
         $role = $this->createRole($owner, 'talent');
 
         return [$owner, $role, $this->formHtml($owner, $role)];
+    }
+
+    /**
+     * The public page draws the website among the social icons, so an owner who cleared every
+     * social link still saw a globe and looked for it in that list (a curator, 2026-12). The list
+     * says where the website lives, and only when there is one.
+     */
+    public function test_the_social_links_say_where_the_website_they_sit_beside_lives(): void
+    {
+        $owner = $this->createOwner();
+        $role = $this->createRole($owner, 'venue', ['website' => 'https://example.com/pub']);
+        $html = $this->formHtml($owner, $role);
+        $this->assertStringContainsString('data-website-with-socials>'.e(__('messages.website_shown_with_socials', ['website' => 'example.com/pub', 'details' => __('messages.details')])).'</p>', $html);
+
+        $role->forceFill(['website' => null])->save();
+        $this->assertStringNotContainsString('data-website-with-socials', $this->formHtml($owner, $role->fresh()));
     }
 
     public function test_there_is_one_save_and_it_is_in_the_bar(): void
@@ -256,8 +282,8 @@ class ScheduleFormShellTest extends TestCase
         $this->assertMatchesRegularExpression('/groups\['.$role->groups()->first()->id.'\]\[color\]&quot;.*?&quot;label&quot;:&quot;'.preg_quote(__('messages.color'), '/').'&quot;,&quot;align&quot;:&quot;end&quot;/', $html);
         // The Add Link dialog is above the bar, not under it.
         $this->assertMatchesRegularExpression('/id="add_link_modal" class="hidden relative z-50"/', $html);
-        // A control of another form inside this one's markup is not a change to the schedule.
-        $this->assertStringContainsString("kit.track(form, { ignore: '[form]:not([form=\"edit-form\"])' });", $html);
+        // A control of another form inside this one's markup is not a change to the schedule, nor is one that acts at once.
+        $this->assertStringContainsString("kit.track(form, { ignore: '[form]:not([form=\"edit-form\"]), [data-no-dirty], [data-no-dirty] *' });", $html);
         // A new row's key starts past the ones a refused save drew the page with.
         $this->assertStringContainsString('input[name^="groups[new_"]', $html);
     }
@@ -807,6 +833,53 @@ class ScheduleFormShellTest extends TestCase
         foreach (config('app.supported_languages') as $code => $name) {
             $hint = trans('messages.contact_links_hint', [], $code);
             $this->assertStringEndsWith(':tab', $hint, "{$code}: the link ends the sentence");
+        }
+    }
+
+    /**
+     * A sub-schedule has a second name unless both the schedule and the page are in English: a
+     * stored row draws the field, and the island tells the rows added on the page the same.
+     */
+    public function test_a_sub_schedules_second_name_follows_the_schedule_and_the_page(): void
+    {
+        $owner = $this->createOwner();
+        $role = $this->createRole($owner, 'talent', ['language_code' => 'en']);
+        $group = $this->createGroup($role, ['name' => 'Main stage', 'slug' => 'main-stage']);
+        $field = 'name="groups['.$group->id.'][name_en]"';
+
+        $html = $this->formHtml($owner, $role);
+        $this->assertStringNotContainsString($field, $html, 'English schedule, English page: one name');
+        $this->assertStringContainsString('"subscheduleSecondName":false', $html);
+
+        $owner->forceFill(['language_code' => 'he'])->save();
+        $html = $this->formHtml($owner->fresh(), $role);
+        $this->assertStringContainsString($field, $html, 'a page in another language asks for the second name');
+        $this->assertStringContainsString('"subscheduleSecondName":true', $html);
+
+        $owner->forceFill(['language_code' => 'en'])->save();
+        $role->forceFill(['language_code' => 'es'])->save();
+        $html = $this->formHtml($owner->fresh(), $role->fresh());
+        $this->assertStringContainsString($field, $html, 'a schedule in another language asks for it');
+        $this->assertStringContainsString('"subscheduleSecondName":true', $html);
+    }
+
+    /**
+     * Custom CSS's upgrade link below Pro opens its dialog through the form's one click handler,
+     * as the custom domain's do: it was the last Alpine left in the form's own markup.
+     */
+    public function test_the_custom_css_upgrade_opens_its_dialog_through_the_forms_handler(): void
+    {
+        $owner = $this->createOwner();
+        $role = $this->createRole($owner, 'talent', ['plan_type' => 'free']);
+        $html = $this->formHtml($owner, $role);
+
+        $this->assertMatchesRegularExpression('/<button type="button" data-action="open-modal" data-modal="upgrade-custom-css"\s+class="text-\[var\(--brand-blue\)\] hover:underline font-medium">'.preg_quote(e(__('messages.upgrade_to_pro_plan')), '/').'<\/button>/', $html);
+        $this->assertStringContainsString("x-on:open-modal.window=\"\$event.detail == 'upgrade-custom-css'", $html, 'its dialog is on the page');
+        $this->assertStringContainsString("window.dispatchEvent(new CustomEvent('open-modal', { detail: btn.dataset.modal }));", $html);
+
+        $view = file_get_contents(resource_path('views/role/edit.blade.php'));
+        foreach (['x-data', 'x-on:', '$dispatch(', '@click'] as $alpine) {
+            $this->assertStringNotContainsString($alpine, $view, "no Alpine in the form's own markup: {$alpine}");
         }
     }
 }

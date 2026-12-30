@@ -241,7 +241,7 @@ HIT the origin is never consulted, so the origin's own `no-cache, private` for a
 never gets a chance to apply. A rule without the cookie clauses would serve the guest header to
 signed-in visitors for up to the edge TTL. `session.domain` is `.eventschedule.com`
 (`AppServiceProvider.php`), so the apex really does receive `laravel_session`, and
-`marketing/partials/header.blade.php` really does branch on `@auth`.
+`marketing/daylight/header.blade.php` really does branch on `@auth`.
 That branch only runs on a miss, though. On the live zone the cookie clauses do not work (a request
 carrying `laravel_session` comes back `cf-cache-status: HIT`), so the anonymous copy also carries a
 Dashboard link, and the page shows it instead of Sign In and Get Started when the browser holds the
@@ -353,8 +353,8 @@ purge from the release flow is the obvious follow-up and is not wired up.
 Two things the origin used to do per page view cannot happen when the origin never sees the
 view. Both now run as nonce'd inline scripts at the end of `layouts/marketing.blade.php`,
 for guests only (sections 1 and 2). The homepage headline test (section 3) is browser-side
-for the same reason; its picker lives in `marketing/index.blade.php`, right after the
-subtitle.
+for the same reason; its picker is `marketing/daylight/hero-picker.blade.php`, in
+the homepage's head.
 
 ### 1. The page-view beacon
 
@@ -471,32 +471,33 @@ has to stay that way:
 - The weights baked into a cached page are up to ~20 minutes old (the app caches the
   evaluation for 10 minutes, the edge the page for 10 more). That is fine: they move slowly.
 
-**A page round** (from 2026-11-16) tests two homepages the same way, and for the same reason
-nothing about it is decided by the server:
+**A page round** tests two whole homepages the same way. None is running: the last one
+(`HeroExperiment::PAIR_ROUND`, 2026-12-22) was ended by hand on 2026-12-25, when the redesigned
+homepage took the place of both pages. What one needs (that round's views are in git before that day):
 
-- A variant may name a `page`. While such a round runs the homepage prints BOTH pages in one
-  document, inside `#hp`: today's sections, and the new page in `.hn`
-  (`marketing/partials/home-new`, its own hero to its own closing panel). The picker is the first
-  thing inside `#hp` and sets `data-home="new"` on it for a visitor given the new page, before
-  either page is parsed; the rules that read the attribute are in the page's head stylesheet
-  (`marketing/partials/home-new-styles`), so neither page is drawn and then taken away. Today's
-  hero keeps the one `<h1>`; the new page's headline is a heading by role until it is printed
-  alone. Its wall shows the same poster images as today's, so the eager ones are asked for once
-  whichever page is on show.
-  Never move those rules into the body, and never let the server print the attribute while a
-  round runs: the stored copy would show one page to everyone.
-- There is one URL, one title and one description, and today's whole text is in the HTML for
-  both. A second address, a redirect or a swap after load would each cost a flash, a second URL
-  to keep out of the index, or a request the edge cannot store.
-- `/?home=new` and `/?home=full` show a page to whoever asks. A query string is never stored
-  at the edge, and the picker leaves `window.esHero` unset for them, so nothing is beaconed,
-  stored or put on a sign-up link.
-- A person ends the round (`HeroExperiment::end()`, the card on `/admin/growth`). From the next
-  request the server prints the page it was ended on alone, which reaches visitors as the stored
-  copy of `/` turns over; purge `/` to make it immediate.
-- A script that works on today's middle must stand down when that middle is not drawn:
-  `initShowreel()` measures the film's frame before fetching, and a frame that is not drawn
-  measures as a box at the top of the window.
+- Both pages are printed in one document at one URL, and the picker, in the head, says which of them
+  the browser builds (`window.esHome`) before either is parsed. Never a second address, a redirect
+  or a swap after load, and never a pick made by the server: the stored copy would show one page to
+  everyone.
+- The page not picked stays inside a `<template>`: not drawn, not run, its pictures not fetched, its
+  ids and styles not in the way. The other page is printed in one. Today's is closed off by an opening
+  tag that an inline script writes only for a visitor given the other, so a crawler and a visitor
+  with no script have today's.
+- A parameter read in the browser may show either page to whoever asks (links for a partner), beaconing
+  nothing. `/?home=new` and `/?home=old` were such links; both open the one homepage now.
+- A person ends the round, and from the next request the server prints the kept page alone; purge
+  `/` to make it immediate.
+
+**The homepage's example page** is the same for every visitor too. The link a visitor types and the
+flyer they choose live in the page (`resources/js/pages/daylight/home.js`) and leave it only with
+sign-up (`?schedule=`), so nothing about them is stored at the edge or, before
+sign-up is opened, on the server.
+
+**The homepage's flyer** is the one thing the page asks the server for. `home_flyer.read` and
+`home_flyer.keep` are POSTs from the stored copy, so they are CSRF-exempt, start no session, are in
+`STATELESS_ROUTES` and `TrackMarketingVisit::NON_PAGE_ROUTES`, and answer `no-store`. Who may ask is
+decided without a session: the blocklist, a honeypot, `Sec-Fetch-Site`, Turnstile where it is set
+up, and the limits of `App\Services\Events\FlyerReads`.
 
 ## The CSP nonce
 

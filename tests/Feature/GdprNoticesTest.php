@@ -2,8 +2,13 @@
 
 namespace Tests\Feature;
 
+use App\Http\Controllers\SupportChatController;
+use App\Models\BackupJob;
+use App\Models\LegalDocument;
 use App\Models\User;
+use App\Services\Admin\AdminAlertService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\Feature\Concerns\CreatesScheduleData;
 use Tests\TestCase;
 
@@ -63,18 +68,18 @@ class GdprNoticesTest extends TestCase
     public function test_a_selfhost_install_without_its_own_privacy_policy_is_told_to_publish_one(): void
     {
         config(['app.is_nexus' => false, 'app.cookie_consent_banner' => true]);
-        \App\Services\Admin\AdminAlertService::flush();
+        AdminAlertService::flush();
 
-        $types = fn () => \App\Services\Admin\AdminAlertService::items()->pluck('type')->all();
+        $types = fn () => AdminAlertService::items()->pluck('type')->all();
         $this->assertContains('privacy_policy_missing', $types());
 
-        \App\Models\LegalDocument::create(['type' => 'privacy', 'content' => '## Our policy']);
-        \App\Services\Admin\AdminAlertService::flush();
+        LegalDocument::create(['type' => 'privacy', 'content' => '## Our policy']);
+        AdminAlertService::flush();
         $this->assertNotContains('privacy_policy_missing', $types());
 
         config(['app.is_nexus' => true]);
-        \App\Models\LegalDocument::query()->delete();
-        \App\Services\Admin\AdminAlertService::flush();
+        LegalDocument::query()->delete();
+        AdminAlertService::flush();
         $this->assertNotContains('privacy_policy_missing', $types(), 'the nexus publishes the built-in policy itself');
     }
 
@@ -103,9 +108,9 @@ class GdprNoticesTest extends TestCase
         $this->actingAs($admin);
 
         try {
-            app(\App\Http\Controllers\SupportChatController::class)->presencePing(request());
+            app(SupportChatController::class)->presencePing(request());
             $this->fail('presence answered an admin without two-factor authentication');
-        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+        } catch (HttpException $e) {
             $this->assertSame(403, $e->getStatusCode());
         }
     }
@@ -125,29 +130,27 @@ class GdprNoticesTest extends TestCase
     }
 
     /**
-     * The marketing footer's four columns are curated by hand and hold five links each. The
-     * control that reopens the banner used to be a sixth entry under Company; it now stands
-     * beside the copyright line, still at the foot of every marketing page, which is what the
-     * privacy policy ("at the bottom of the page") and the selfhost guide ("in the footer") say.
+     * The marketing footer's columns are curated by hand and hold five links each. The control that
+     * reopens the banner stands beside the copyright line, at the foot of every marketing page, which
+     * is what the privacy policy ("at the bottom of the page") and the selfhost guide say.
      */
     public function test_the_marketing_footer_reopens_the_banner_from_its_last_line_not_from_a_column(): void
     {
         config(['services.google.analytics' => 'G-TEST123']);
 
-        $html = $this->get('/')->assertOk()->getContent();
-        $footer = substr($html, strrpos($html, '<footer'));
-        $bar = strpos($footer, 'Bottom Bar');
-        $this->assertNotFalse($bar, 'the footer no longer marks where its link columns end');
+        foreach (['/', '/pricing', '/about', '/for-djs'] as $path) {
+            $html = $this->get($path)->assertOk()->getContent();
+            [$columns, $end] = explode('class="foot-end"', substr($html, strrpos($html, '<footer')), 2);
 
-        $columns = substr($footer, 0, $bar);
-        $this->assertStringNotContainsString('data-cookie-consent-reopen', $columns,
-            'the cookie control is back among the footer links, which makes one column longer than the rest');
-        $this->assertSame(1, substr_count(substr($footer, $bar), 'data-cookie-consent-reopen'),
-            'a marketing page that shows the banner must be able to reopen it (GDPR Art. 7(3))');
+            $this->assertStringNotContainsString('data-cookie-consent-reopen', $columns,
+                "{$path}: the cookie control is back among the footer links, which makes one column longer than the rest");
+            $this->assertSame(1, substr_count($end, 'data-cookie-consent-reopen'),
+                "{$path}: a marketing page that shows the banner must be able to reopen it (GDPR Art. 7(3))");
 
-        foreach (['Product', 'Deploy', 'Company'] as $heading) {
-            $this->assertSame(1, preg_match('#<h3[^>]*>'.$heading.'</h3>\s*<ul[^>]*>(.*?)</ul>#s', $columns, $match), "the {$heading} column is gone");
-            $this->assertSame(5, substr_count($match[1], '<li>'), "the {$heading} column no longer holds five links");
+            foreach (['Product', 'Deploy', 'Company'] as $heading) {
+                $this->assertSame(1, preg_match('#<b[^>]*>'.$heading.'</b>(.*?)</div>#s', $columns, $match), "{$path}: the {$heading} column is gone");
+                $this->assertSame(5, substr_count($match[1], '<a '), "{$path}: the {$heading} column no longer holds five links");
+            }
         }
 
         // Where no banner is shown there is nothing to reopen, and no dead control.
@@ -185,6 +188,6 @@ class GdprNoticesTest extends TestCase
             ->assertDontSee('action="'.route('profile.data_export').'"', false);
 
         $this->actingAs($user)->post(route('profile.data_export'))->assertSessionHas('error');
-        $this->assertSame(0, \App\Models\BackupJob::where('user_id', $user->id)->where('type', 'personal')->count());
+        $this->assertSame(0, BackupJob::where('user_id', $user->id)->where('type', 'personal')->count());
     }
 }

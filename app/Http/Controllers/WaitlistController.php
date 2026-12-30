@@ -2,12 +2,14 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Sessions\EventPasswords;
 use App\Models\Event;
-use App\Models\Sale;
+use App\Models\Role;
 use App\Models\TicketWaitlist;
 use App\Queries\Events\EventStock;
 use App\Services\Schedules\ScheduleAccess;
 use App\Services\Ticketing\EventSelling;
+use App\Support\GuestLanguage;
 use App\Utils\HoneypotUtils;
 use App\Utils\UrlUtils;
 use Illuminate\Database\QueryException;
@@ -40,11 +42,11 @@ class WaitlistController extends Controller
 
         // The event is on this schedule, and this visitor may open its page. A deleted schedule, or
         // an unpublished one to anybody outside it, answers as an unknown subdomain does.
-        $role = ScheduleAccess::findForGuestOrFail($subdomain);
+        $role = $this->guestSchedule($request, $subdomain);
         $user = auth()->user();
         $isMemberOrAdmin = $user && ($user->isMember($subdomain) || $user->isAdmin());
 
-        if ($visibility = (new EventSelling($event))->guestVisibilityFailure($role, $isMemberOrAdmin)) {
+        if ($visibility = (new EventSelling($event))->guestVisibilityFailure($role, $isMemberOrAdmin, EventPasswords::given($request, $event))) {
             abort($visibility === 'not_on_schedule' ? 403 : 404);
         }
 
@@ -113,7 +115,7 @@ class WaitlistController extends Controller
                 'status' => 'waiting',
                 // The language the page was read in (its translation included), which the
                 // "a place is free" mail follows; the request's otherwise, as before.
-                'locale' => Sale::languageFromRequest($request, $role) ?? app()->getLocale(),
+                'locale' => GuestLanguage::of($request, $role) ?? app()->getLocale(),
             ]);
         } catch (QueryException $e) {
             if ($e->errorInfo[1] == 1062) {
@@ -133,6 +135,23 @@ class WaitlistController extends Controller
             'success' => true,
             'message' => $message,
         ]);
+    }
+
+    /**
+     * The schedule (ScheduleAccess::findForGuestOrFail()), with the answer set in the language the
+     * page was read in (the form posts it), or the schedule's: SetUserLanguage gives a POST no guest
+     * page's language, so a Hebrew schedule's guest was told in English that they were on the list.
+     */
+    private function guestSchedule(Request $request, string $subdomain): Role
+    {
+        $role = ScheduleAccess::findForGuestOrFail($subdomain);
+        $lang = GuestLanguage::of($request, $role) ?? $role->displayLanguageCode();
+
+        if (is_valid_language_code($lang)) {
+            app()->setLocale($lang);
+        }
+
+        return $role;
     }
 
     public function index(Request $request)

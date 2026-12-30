@@ -3,7 +3,10 @@
 namespace App\Http\Controllers\Auth;
 
 use App\Actions\Accounts\RegisterUser;
+use App\Actions\Accounts\RegisterUserInput;
 use App\Http\Controllers\Controller;
+use App\Http\Sessions\SignupVisit;
+use App\Http\Sessions\WaitingHandoff;
 use App\Models\MarketingDailyStat;
 use App\Models\PageView;
 use App\Models\User;
@@ -12,10 +15,14 @@ use App\Rules\NoFakeEmail;
 use App\Rules\NotBlocklisted;
 use App\Rules\ValidTurnstile;
 use App\Services\Accounts\Blocklist;
-use App\Services\Events\ToolHandoff;
+use App\Services\Accounts\SignupCodes;
+use App\Services\Events\FlyerPage;
+use App\Services\GuestPages\Aurora;
+use App\Services\GuestPages\PageDesign;
 use App\Services\VendorMaps\VendorMapKinds;
 use App\Utils\HoneypotUtils;
 use App\Utils\TurnstileUtils;
+use App\View\Accounts\KeptPage;
 use Illuminate\Auth\Events\Registered;
 use Illuminate\Auth\Events\Verified;
 use Illuminate\Http\JsonResponse;
@@ -59,28 +66,7 @@ class RegisteredUserController extends Controller
             session(['sms_token' => $smsToken]);
         }
 
-        // Preserve the marketing-page schedule-type choice across validation
-        // failures and the Google OAuth round-trip (same mechanism as sms_token)
-        $requestedType = request('type');
-        if (in_array($requestedType, ['talent', 'venue', 'curator'], true)) {
-            session(['signup_role_type' => $requestedType]);
-        }
-
-        // "Running a market, fair or expo?" from the marketing site: the kind of vendor map rides
-        // through sign-up with the type, so the new venue opens on its vendor map's setup.
-        $requestedVendorMap = request('vendor_map');
-        if (in_array($requestedVendorMap, VendorMapKinds::KINDS, true)) {
-            session(['signup_vendor_map' => $requestedVendorMap]);
-        }
-
-        // The name typed into the homepage's "your-name.eventschedule.com" box, kept the same way
-        // so RoleController::create() can start the new schedule with it. Only the shape that box
-        // produces (resources/js/marketing-home.js initClaim()); anything else is ignored.
-        $requestedName = request('schedule');
-        if (is_string($requestedName) && preg_match('/^[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?$/', $requestedName)) {
-            session(['signup_schedule_name' => $requestedName]);
-        }
-
+        $this->keepWhatTheyChose();
         $this->keepWhyTheyCame();
 
         if (! public_registration_enabled() && config('app.url') && ! config('app.is_testing') && ! selfhost_needs_setup() && User::exists()) {
@@ -133,7 +119,7 @@ class RegisteredUserController extends Controller
         }
 
         return view('auth.register', [
-            'smsPhone' => $smsPhone,
+            'smsPhone' => $smsPhone, 'keptPage' => $this->keptPage(),
         ]);
     }
 
@@ -203,12 +189,7 @@ class RegisteredUserController extends Controller
             ], 429);
         }
 
-        // Generate 6-digit code
-        $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-
-        // Store reverse mapping (code -> email) for validation
-        // Each code has its own independent 10-minute expiration
-        Cache::put('signup_code_email_'.$code, $email, now()->addMinutes(10));
+        $code = app(SignupCodes::class)->make($email);
 
         // Send BEFORE spending an attempt. The counter used to be incremented first, so an SMTP
         // failure charged the visitor one of their five hourly codes for a mail that never left -
@@ -247,9 +228,7 @@ class RegisteredUserController extends Controller
             }
         }
 
-        // A new code starts a new allowance of checks (see checkSignupCode()). Bounded all the
-        // same: this method sends at most five codes an hour per address.
-        Cache::forget('signup_code_checks_'.$email);
+        app(SignupCodes::class)->sent($email);
 
         $this->countCodeRequest();
 
@@ -305,13 +284,10 @@ class RegisteredUserController extends Controller
      *
      * The page used to learn a code was wrong only after the visitor had also typed a name and a
      * password and pressed Create Account. This answers straight away, so the boxes can turn green
-     * or red while the code is still what they are looking at. Cache::get, never pull: store()
-     * still takes the code, so it is spent only by the real sign-up.
-     *
-     * Five wrong checks per address and the code is refused until a new one is sent (sending
-     * clears the count), on top of the route's per-IP throttle - so this is no easier a way to
-     * guess a code than store() already was. Under is_testing it agrees with store(), which skips
-     * the check there, so a local install still accepts any six digits.
+     * or red while the code is still what they are looking at. store() still takes the code, so it
+     * is spent only by the real sign-up, and the five wrong tries are one count over every door
+     * (SignupCodes). Under is_testing it agrees with store(), which skips the check there, so a
+     * local install still accepts any six digits.
      */
     public function checkSignupCode(Request $request): JsonResponse
     {
@@ -325,28 +301,15 @@ class RegisteredUserController extends Controller
         }
 
         $email = strtolower($request->email);
-        $checksKey = 'signup_code_checks_'.$email;
-        $checks = (int) Cache::get($checksKey, 0);
+        $refusal = app(SignupCodes::class)->refusal($email, $request->verification_code);
 
-        if ($checks >= 5) {
-            return response()->json([
-                'valid' => false,
-                'expired' => true,
-                'message' => __('messages.code_invalid_request_new'),
-            ]);
-        }
+        if ($refusal !== null) {
+            $tooMany = $refusal === SignupCodes::TOO_MANY;
+            if (! $tooMany) {
+                $this->recordSignupCodeInvalid();
+            }
 
-        $codeEmail = Cache::get('signup_code_email_'.$request->verification_code);
-
-        if (! $codeEmail || strtolower($codeEmail) !== $email) {
-            // The code's own lifetime: after ten minutes there is nothing left to guess at.
-            Cache::put($checksKey, $checks + 1, now()->addMinutes(10));
-            $this->recordSignupCodeInvalid();
-
-            return response()->json([
-                'valid' => false,
-                'message' => __('messages.code_invalid'),
-            ]);
+            return response()->json(['valid' => false] + ($tooMany ? ['expired' => true] : []) + ['message' => SignupCodes::says($refusal)]);
         }
 
         // The inbox is proven, so the name a stub account (a past buyer or subscriber) already
@@ -504,7 +467,20 @@ class RegisteredUserController extends Controller
             $this->checkEmailedCode($request);
         }
 
-        $user = $registerUser->handle($request);
+        $user = $registerUser->handle(new RegisterUserInput(
+            name: $request->input('name'),
+            email: $request->input('email'),
+            password: $request->input('password'),
+            languageCode: $request->input('language_code'),
+            timezone: $request->input('timezone'),
+            acceptedTerms: $request->boolean('terms'),
+            noProductUpdates: $request->boolean('no_product_updates'),
+            smsToken: $request->input('sms_token'),
+            ip: Blocklist::address($request),
+            arrival: SignupVisit::read($request),
+        ));
+        // Only now: a sign-up that was refused is tried again with it.
+        SignupVisit::forget();
 
         return $this->signupRedirect($request, post_signup_redirect_url($user));
     }
@@ -634,10 +610,10 @@ class RegisteredUserController extends Controller
             'sms_token' => ['nullable', 'string', 'max:60'],
         ];
 
-        // Accepting the terms and the privacy policy is a legal record, so it is checked here and
-        // not only by the checkbox's `required` attribute - that attribute is now armed by the
-        // sign-up form's reveal script, which puts consent behind one JavaScript function. Hosted
-        // only: on selfhost the first account is the operator installing their own software, and a
+        // Accepting the terms and the privacy policy is a legal record, so it is checked here. The
+        // form carries it as a hidden field: the line under its button (partials/auth-terms-line)
+        // says that pressing on accepts both, for the email path as for Google. Hosted only: on
+        // selfhost the first account is the operator installing their own software, and a
         // missing field there is a failed install rather than a missing consent.
         if (config('app.hosted')) {
             $validationRules['terms'] = ['accepted'];
@@ -660,15 +636,14 @@ class RegisteredUserController extends Controller
     {
         $email = strtolower($request->email);
 
-        // Atomically get and remove the code to prevent race conditions
-        $originalEmail = Cache::pull('signup_code_email_'.$request->verification_code);
-        if (! $originalEmail || strtolower($originalEmail) !== $email) {
+        $refusal = app(SignupCodes::class)->use($email, $request->verification_code);
+        if ($refusal !== null) {
             // The third side of the code wall - see recordSignupCodeInvalid().
-            $this->recordSignupCodeInvalid();
+            if ($refusal === SignupCodes::WRONG) {
+                $this->recordSignupCodeInvalid();
+            }
 
-            throw ValidationException::withMessages([
-                'verification_code' => [__('messages.code_invalid')],
-            ]);
+            throw ValidationException::withMessages(['verification_code' => [SignupCodes::says($refusal)]]);
         }
 
         // Closes the pair with signup_code_requests, and has to be deduped the SAME way or
@@ -685,6 +660,55 @@ class RegisteredUserController extends Controller
             && ! PageView::isSuspiciousRequest(request())
             && PageView::isFirstDailyVisit('signup_code_verified', $ip, request()->userAgent())) {
             MarketingDailyStat::record('signup_code_verified');
+        }
+    }
+
+    /** The page they made on the homepage, to show above the form. Every link from there names a design. */
+    private function keptPage(): ?array
+    {
+        return session('signup_schedule_design')
+            ? KeptPage::of(session('signup_schedule_name'), session('signup_schedule_look'), FlyerPage::find(session(WaitingHandoff::KEY)))
+            : null;
+    }
+
+    /**
+     * What a sign-up link says about the schedule they mean to make: its type, its vendor map, and
+     * the name and look given on the homepage. Kept in the session, so it survives a refused form
+     * and the trip to Google.
+     */
+    private function keepWhatTheyChose(): void
+    {
+        // Preserve the marketing-page schedule-type choice across validation
+        // failures and the Google OAuth round-trip (same mechanism as sms_token)
+        $requestedType = request('type');
+        if (in_array($requestedType, ['talent', 'venue', 'curator'], true)) {
+            session(['signup_role_type' => $requestedType]);
+        }
+
+        // "Running a market, fair or expo?" from the marketing site: the kind of vendor map rides
+        // through sign-up with the type, so the new venue opens on its vendor map's setup.
+        $requestedVendorMap = request('vendor_map');
+        if (in_array($requestedVendorMap, VendorMapKinds::KINDS, true)) {
+            session(['signup_vendor_map' => $requestedVendorMap]);
+        }
+
+        // The name typed into the homepage's "your-name.eventschedule.com" box, kept the same way
+        // so RoleController::create() can start the new schedule with it. Only the shape that box
+        // produces (resources/js/pages/homepage.js slugOf()); anything else is ignored.
+        $requestedName = request('schedule');
+        if (is_string($requestedName) && preg_match('/^[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?$/', $requestedName)) {
+            session(['signup_schedule_name' => $requestedName]);
+        }
+
+        // The look picked beside that box, for the same reason: the page they were shown is the page
+        // their first schedule starts as.
+        if (Aurora::isLook(request('look'))) {
+            session(['signup_schedule_look' => request('look')]);
+        }
+
+        // And the design that page was drawn in, which every link of the homepage names.
+        if (PageDesign::exists(request('design'))) {
+            session(['signup_schedule_design' => request('design')]);
         }
     }
 
@@ -715,7 +739,7 @@ class RegisteredUserController extends Controller
         // An agenda or a flyer handed over by a free tool's "Publish as a live event"
         // (App\Services\Events\ToolHandoff): its token, read when the first schedule is made,
         // which sends it on to the event form.
-        ToolHandoff::keepFromSignUp(request());
+        WaitingHandoff::keepFromSignUp(request()->query());
     }
 
     private function signupRedirect(Request $request, string $url): RedirectResponse|JsonResponse

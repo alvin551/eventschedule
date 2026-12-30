@@ -81,6 +81,7 @@ class DiscoveryHiddenScheduleTest extends TestCase
 
     private function everywhere(string $q = 'Gala'): array
     {
+        $this->settleForTheHomepage();
         $search = $this->get('/search?q='.$q);
 
         return [
@@ -229,6 +230,8 @@ class DiscoveryHiddenScheduleTest extends TestCase
         $this->assertStringNotContainsString('Hide schedule', $cards[$listed->hashedId()]['html']);
         $this->assertStringContainsString('Hide event', $cards[$listed->hashedId()]['html']);
 
+        $this->settleForTheHomepage();
+        $this->assertContains('Pressed Night', $this->names($this->get('/'), 'discoverEvents'));
         $this->hide($venue);
 
         $this->assertNotContains('Pressed Night', $this->names($this->get('/'), 'discoverEvents'));
@@ -251,10 +254,11 @@ class DiscoveryHiddenScheduleTest extends TestCase
     {
         $venue = $this->schedule('Asked Venue');
         $event = $this->event($venue, 'Asked Night');
+        $this->settleForTheHomepage(company: 2);
 
         $home = $this->admin()->get('/')->assertOk();
         $home->assertSee('data-discovery-event="'.$event->hashedId().'"', false)
-            ->assertSee(json_encode(route('discovery.controls')), false)
+            ->assertSee(json_encode(route('discovery.controls'), JSON_UNESCAPED_SLASHES), false)
             ->assertDontSee('Hide schedule')
             ->assertDontSee(route('marketing.discovery.toggle', $event->hashedId()), false);
 
@@ -318,6 +322,7 @@ class DiscoveryHiddenScheduleTest extends TestCase
 
         $venue = $this->schedule('Cached Venue');
         $this->event($venue, 'Cached Night');
+        $this->settleForTheHomepage();
 
         $this->assertContains('Cached Night', $this->names($this->get('/'), 'discoverEvents'));
 

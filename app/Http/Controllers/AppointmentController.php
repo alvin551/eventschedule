@@ -2,9 +2,12 @@
 
 namespace App\Http\Controllers;
 
+use App\Actions\Appointments\BookingCancelledBy;
+use App\Actions\Appointments\CancelBooking;
 use App\Exceptions\BusinessException;
 use App\Exceptions\EventCreationLimitException;
-use App\Models\AnalyticsEventsDaily;
+use App\Http\Controllers\Traits\SpeaksRequestLanguage;
+use App\Http\Sessions\PaymentReturns;
 use App\Models\AppointmentType;
 use App\Models\Event;
 use App\Models\Role;
@@ -12,22 +15,23 @@ use App\Models\Sale;
 use App\Services\Admin\AuditService;
 use App\Services\Appointments\AppointmentBookingFlow;
 use App\Services\Appointments\AppointmentService;
+use App\Services\Appointments\BookingNextStep;
 use App\Services\Calendars\IcsUtils;
-use App\Services\Mail\EmailService;
 use App\Services\Outbound\WebhookService;
 use App\Services\Payments\CheckoutContext;
-use App\Services\Payments\PaymentGatewayDriver;
 use App\Services\Payments\PaymentGatewayManager;
 use App\Services\Schedules\ScheduleAccess;
 use App\Services\Schedules\ScheduleLimits;
+use App\Support\GuestLanguage;
+use App\Support\PaymentDoor;
 use App\Traits\ReschedulesAppointments;
 use App\Utils\HoneypotUtils;
 use App\Utils\TurnstileUtils;
 use App\Utils\UrlUtils;
 use Carbon\Carbon;
 use Illuminate\Database\QueryException;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Stripe\StripeClient;
 
 /**
@@ -37,6 +41,7 @@ use Stripe\StripeClient;
 class AppointmentController extends Controller
 {
     use ReschedulesAppointments;
+    use SpeaksRequestLanguage;
 
     public function __construct(protected AppointmentService $appointments) {}
 
@@ -44,6 +49,11 @@ class AppointmentController extends Controller
     public function showBook(Request $request, $subdomain)
     {
         $role = $this->resolveRole($subdomain);
+
+        // In the schedule's language, as its guest page is, or the one ?lang= asks for.
+        if ($elsewhere = $this->speakRequestLanguage($role, $request->lang)) {
+            return $elsewhere;
+        }
 
         $types = $this->bookableTypes($role);
         if ($types->isEmpty()) {
@@ -67,6 +77,10 @@ class AppointmentController extends Controller
     public function showBookType(Request $request, $subdomain, $typeSlug)
     {
         $role = $this->resolveRole($subdomain);
+
+        if ($elsewhere = $this->speakRequestLanguage($role, $request->lang)) {
+            return $elsewhere;
+        }
 
         // A real, published slug that is simply not taking bookings renders an explanatory page
         // rather than a 404. Deliberately says nothing about plans: the guest is the schedule
@@ -166,7 +180,7 @@ class AppointmentController extends Controller
             'guest_timezone' => $request->input('guest_timezone'),
             'custom_values' => $request->input('custom_values', []),
             // The language the booking page was read in, which the guest's mails follow.
-            'language_code' => Sale::languageFromRequest($request, $role),
+            'language_code' => GuestLanguage::of($request, $role),
         ];
 
         try {
@@ -183,9 +197,16 @@ class AppointmentController extends Controller
         }
 
         AuditService::log(AuditService::SALE_CHECKOUT, $sale->user_id, 'Sale', $sale->id, null, null, 'appointment:event_id:'.$sale->event_id);
-        WebhookService::dispatch('sale.created', $sale);
+        rescue(fn () => WebhookService::dispatch('sale.created', $sale)); // the mail comes next, whatever this does
 
-        return $this->flow()->webResponse($type, $role, $sale);
+        return $this->answerNextStep($this->flow()->next($type, $role, $sale));
+    }
+
+    /** As JSON: the booking form posts over fetch (resources/js/pages/appointment-booking.js). */
+    private function answerNextStep(BookingNextStep $step): JsonResponse
+    {
+        return response()->json(($step->payUrl !== null ? ['pay_url' => $step->payUrl] : ['redirect_url' => $step->redirectUrl])
+            + ['manage_url' => $step->manageUrl]);
     }
 
     /** GET /appointment/view/{event_id}/{secret} - the guest manage/confirmation page. */
@@ -333,7 +354,7 @@ class AppointmentController extends Controller
                 // Back from the provider before its confirmation reached us (Stripe's webhook,
                 // Payfast's ITN). The guest has just paid, so offering "Complete payment" would
                 // start a second payment. Same rule and same window as the ticket page (ticket/view).
-                if (PaymentGatewayDriver::landedSecondsLeft($sale) > 0) {
+                if (PaymentReturns::landedSecondsLeft($sale) > 0) {
                     return 'confirming';
                 }
 
@@ -341,7 +362,7 @@ class AppointmentController extends Controller
                 // and a second Payfast payment settles as already_paid with nobody told; PayPal says
                 // outright that it is reviewing one. Either way the guest is not asked to pay again.
                 if (! $gateways->canResumePayment($sale->payment_method, $sale)
-                    || PaymentGatewayDriver::hasLanded($sale)) {
+                    || PaymentReturns::hasLanded($sale)) {
                     return 'in_review';
                 }
             }
@@ -370,7 +391,7 @@ class AppointmentController extends Controller
     }
 
     /** POST /appointment/cancel/{event_id}/{secret} - guest cancels their booking. */
-    public function cancelBooking(Request $request, $eventId, $secret)
+    public function cancelBooking(Request $request, $eventId, $secret, CancelBooking $cancelBooking)
     {
         [$event, $sale] = $this->resolveBookingBySecret($eventId, $secret);
 
@@ -392,23 +413,7 @@ class AppointmentController extends Controller
             return redirect()->route('appointments.manage', $manageParams);
         }
 
-        $wasPaid = $sale->status === 'paid';
-
-        DB::transaction(function () use ($sale) {
-            $locked = Sale::whereKey($sale->id)->lockForUpdate()->first();
-            if ($locked && ! in_array($locked->status, ['cancelled', 'refunded', 'expired'])) {
-                // The Sale::booted hook soft-cancels the event and frees the slot.
-                $locked->status = 'cancelled';
-                $locked->save();
-            }
-        });
-
-        if ($wasPaid) {
-            AnalyticsEventsDaily::decrementSale($event->id, (float) $sale->payment_amount, $sale->created_at->toDateString());
-        }
-
-        // Guest cancelled - let the owner know (paid state captured pre-cancel for the refund note).
-        app(EmailService::class)->sendAppointmentOwnerCancellation($sale, $wasPaid && (float) $sale->payment_amount > 0);
+        $cancelBooking->handle($sale, BookingCancelledBy::Guest);
 
         return redirect()->route('appointments.manage', $manageParams)
             ->with('message', __('messages.appointments_cancelled_message'));
@@ -455,7 +460,7 @@ class AppointmentController extends Controller
         // unverified hit bounces to the schedule; the guest still gets the manage link by email.
         if ($verified) {
             // Opens the manage page's "Confirming your payment" window until the webhook lands.
-            PaymentGatewayDriver::markLanded($sale);
+            PaymentReturns::markLanded($sale);
 
             return redirect($this->manageUrl($sale).'?new=1');
         }
@@ -503,7 +508,7 @@ class AppointmentController extends Controller
         }
 
         // Any other gateway goes through its driver, whose return lands the guest back on the manage
-        // page (PaymentGatewayDriver::redirectToPurchaseLanding()). Asked first whether it can still
+        // page (PaymentGatewayDriver::purchaseLanding()). Asked first whether it can still
         // take this booking (connected, this currency, this amount: the test the booking page applied),
         // because a driver that cannot start gives a ticket's seats back, and a booking kept by a guest
         // who backed out must not be cancelled because the owner disconnected the gateway since.
@@ -514,8 +519,8 @@ class AppointmentController extends Controller
             return redirect($this->manageUrl($sale))->with('error', __('messages.appointments_payment_unavailable', ['schedule' => $role->name ?? '']));
         }
 
-        return $available[$sale->payment_method]
-            ->startCheckout(new CheckoutContext($sale, $event, $sale->subdomain ?: $role->subdomain));
+        return PaymentDoor::show($available[$sale->payment_method]
+            ->startCheckout(new CheckoutContext($sale, $event, $sale->subdomain ?: $role->subdomain, visitor: $request->user())));
     }
 
     /**

@@ -5,19 +5,21 @@ namespace App\Services\Payments\Gateways;
 use App\Models\Sale;
 use App\Models\SaleInstallment;
 use App\Models\User;
+use App\Services\Payments\BuyerReturn;
 use App\Services\Payments\CheckoutContext;
 use App\Services\Payments\CredentialField;
+use App\Services\Payments\NextPage;
 use App\Services\Payments\PaymentGatewayDriver;
 use App\Services\Payments\SumUp\SumUpClient;
+use App\Services\Payments\WebhookAnswer;
+use App\Services\Payments\WebhookNotice;
 use App\Services\Ticketing\SaleSettlementService;
 use App\Utils\UrlUtils;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
-use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
-use Symfony\Component\HttpFoundation\Response;
 
 /**
  * SumUp, through its Checkouts API with Hosted Checkout.
@@ -281,13 +283,13 @@ class SumUpGateway extends PaymentGatewayDriver
         ];
     }
 
-    public function credentialRules(): array
+    public function credentialRules(?User $owner): array
     {
         return [
             // Constrained to a plain code: the merchant code is echoed into the event dropdown's
             // option text inside a Vue mount, the same sink PayfastGateway guards its merchant id for.
             'sumup_merchant_code' => ['required', 'string', 'max:32', 'regex:/^[A-Za-z0-9_-]{3,32}$/'],
-            'sumup_api_key' => [$this->requiredUnlessStored('sumup_api_key'), 'string', 'max:200'],
+            'sumup_api_key' => [$this->requiredUnlessStored('sumup_api_key', $owner), 'string', 'max:200'],
             'sumup_currency' => ['required', 'string', 'size:3', 'in:'.implode(',', array_keys($this->currencyOptions()))],
         ];
     }
@@ -297,7 +299,7 @@ class SumUpGateway extends PaymentGatewayDriver
         return __('messages.sumup_help');
     }
 
-    public function saveCredentials(User $owner, array $input): void
+    public function saveCredentials(User $owner, array $input): ?string
     {
         if (isset($input['sumup_merchant_code'])) {
             $input['sumup_merchant_code'] = strtoupper((string) $input['sumup_merchant_code']);
@@ -307,7 +309,7 @@ class SumUpGateway extends PaymentGatewayDriver
             $input['sumup_currency'] = strtoupper((string) $input['sumup_currency']);
         }
 
-        parent::saveCredentials($owner, $input);
+        return parent::saveCredentials($owner, $input);
     }
 
     /** @return array<string, string> code => code, in the order config lists them */
@@ -320,7 +322,7 @@ class SumUpGateway extends PaymentGatewayDriver
 
     // ---------------------------------------------------------------- checkout
 
-    public function startCheckout(CheckoutContext $context): Response
+    public function startCheckout(CheckoutContext $context): NextPage
     {
         $sale = $context->sale;
         $credentials = $this->credentialsFor($context->owner());
@@ -362,7 +364,7 @@ class SumUpGateway extends PaymentGatewayDriver
         // Paid already: the guest paid and never came back, and no webhook told us yet. Settled now
         // from SumUp's own answer, never charged again and never released.
         if ($found['state'] === 'paid') {
-            return $this->redirectToPurchaseLanding($sale, $sale->event, $context->isEmbed);
+            return $this->purchaseLanding($sale, $sale->event, $context->isEmbed);
         }
 
         // A checkout of this sale's may still be payable and SumUp could not be asked. Neither a
@@ -374,7 +376,7 @@ class SumUpGateway extends PaymentGatewayDriver
         }
 
         if ($found['state'] === 'open') {
-            return redirect($found['url']);
+            return NextPage::at($found['url']);
         }
 
         $validUntil = $this->checkoutExpiresAt($sale);
@@ -430,7 +432,7 @@ class SumUpGateway extends PaymentGatewayDriver
 
         $this->rememberCheckout($sale, $checkoutId);
 
-        return redirect($url);
+        return NextPage::at($url);
     }
 
     /**
@@ -544,7 +546,7 @@ class SumUpGateway extends PaymentGatewayDriver
      * the one refusal that does not keep a booking's hold: it can only get closer to its release,
      * so the booking is released now and its page offers to book again.
      */
-    private function refuseTooLate(Sale $sale): Response
+    private function refuseTooLate(Sale $sale): NextPage
     {
         Log::info('SumUp checkout refused: too little of the hold left', ['sale_id' => $sale->id]);
 
@@ -554,7 +556,7 @@ class SumUpGateway extends PaymentGatewayDriver
 
         $this->releaseAbandonedSale($sale, 'sumup_too_late');
 
-        return redirect($this->appointmentManageUrl($sale))->with('error', __('messages.sumup_too_late_to_pay'));
+        return NextPage::at($this->appointmentManageUrl($sale))->saying('error', __('messages.sumup_too_late_to_pay'));
     }
 
     /**
@@ -582,9 +584,9 @@ class SumUpGateway extends PaymentGatewayDriver
      *    booking keeps its hold and goes back to its own page (handleCancel()).
      *  - A checkout that cannot be read lands as PENDING would: the webhook settles it.
      */
-    public function handleReturn(Request $request, Sale $sale): Response
+    public function handleReturn(BuyerReturn $return, Sale $sale): NextPage
     {
-        $landing = fn () => $this->redirectToPurchaseLanding($sale, $sale->event, $request->boolean('embed'));
+        $landing = fn () => $this->purchaseLanding($sale, $sale->event, $return->isEmbed);
         $checkoutId = (string) ($sale->sumup_checkout_id ?? '');
 
         if ($checkoutId === '') {
@@ -623,7 +625,7 @@ class SumUpGateway extends PaymentGatewayDriver
                     $client->deactivateCheckout($checkoutId);
                 }
 
-                return $this->handleCancel($request, $sale);
+                return $this->handleCancel($return, $sale);
             }
 
             return $landing();
@@ -645,17 +647,17 @@ class SumUpGateway extends PaymentGatewayDriver
      * for a notice about another sale's checkout; 503 when SumUp could not be asked, which earns a
      * retry; 400 for a sale this install cannot settle at all.
      */
-    public function handleWebhook(Request $request, ?Sale $sale): Response
+    public function handleWebhook(WebhookNotice $notice, ?Sale $sale): WebhookAnswer
     {
         if (! $sale) {
-            return response('missing sale', 400);
+            return WebhookAnswer::refused(400, 'missing sale');
         }
 
-        $eventType = $request->json('event_type');
+        $eventType = $notice->payload['event_type'] ?? null;
 
         if ($eventType !== null && $eventType !== self::WEBHOOK_EVENT) {
             // SumUp says new event types may appear and to ignore unknown ones.
-            return response()->noContent();
+            return WebhookAnswer::received();
         }
 
         $candidates = $this->candidateCredentials($sale->event?->user);
@@ -663,10 +665,10 @@ class SumUpGateway extends PaymentGatewayDriver
         if (! $candidates) {
             Log::warning('SumUp webhook for a sale whose owner has no credentials', ['sale_id' => $sale->id]);
 
-            return response('not configured', 400);
+            return WebhookAnswer::refused(400, 'not configured');
         }
 
-        $hint = $request->json('id');
+        $hint = $notice->payload['id'] ?? null;
         $ids = array_values(array_unique(array_filter([
             is_string($hint) && preg_match(self::UUID_PATTERN, $hint) ? $hint : null,
             (string) ($sale->sumup_checkout_id ?? ''),
@@ -675,7 +677,7 @@ class SumUpGateway extends PaymentGatewayDriver
         if ($ids === []) {
             Log::info('SumUp webhook named no checkout', ['sale_id' => $sale->id]);
 
-            return response()->noContent();
+            return WebhookAnswer::received();
         }
 
         foreach ($ids as $checkoutId) {
@@ -688,7 +690,7 @@ class SumUpGateway extends PaymentGatewayDriver
                     // Genuine or not, SumUp did not answer. A non-2xx earns a retry.
                     Log::warning('SumUp webhook could not read the checkout', ['sale_id' => $sale->id, 'error' => $e->getMessage()]);
 
-                    return response('unconfirmed', 503);
+                    return WebhookAnswer::refused(503, 'unconfirmed');
                 }
 
                 if (! $checkout || ! $this->checkoutBelongsTo($sale, $checkout, $credentials)) {
@@ -705,13 +707,13 @@ class SumUpGateway extends PaymentGatewayDriver
                     Log::info('SumUp webhook reported an unpaid checkout', ['sale_id' => $sale->id, 'status' => $status]);
                 }
 
-                return response()->noContent();
+                return WebhookAnswer::received();
             }
         }
 
         Log::info('SumUp webhook named no checkout of this sale\'s', ['sale_id' => $sale->id]);
 
-        return response()->noContent();
+        return WebhookAnswer::received();
     }
 
     // ----------------------------------------------------------------- helpers

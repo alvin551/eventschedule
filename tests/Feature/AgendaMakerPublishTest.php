@@ -3,9 +3,11 @@
 namespace Tests\Feature;
 
 use App\Http\Middleware\CacheableMarketingResponse;
+use App\Http\Sessions\WaitingHandoff;
 use App\Models\Event;
 use App\Models\User;
 use App\Services\Events\AgendaHandoff;
+use App\Services\Events\ToolHandoff;
 use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
@@ -337,12 +339,12 @@ class AgendaMakerPublishTest extends TestCase
 
         $this->actingAs($user)->get('/agenda-maker/start/'.$token)
             ->assertRedirect(route('new', ['type' => 'talent']))
-            ->assertSessionHas(AgendaHandoff::SESSION_KEY, $token);
+            ->assertSessionHas(WaitingHandoff::KEY, $token);
 
         $role = $this->submitNewScheduleForm('talent', ['name' => 'Planning Group']);
 
         $this->scheduleStoreResponse->assertRedirect(route('event.create', ['subdomain' => $role->subdomain, 'agenda' => $token]));
-        $this->assertFalse(session()->has(AgendaHandoff::SESSION_KEY));
+        $this->assertFalse(session()->has(WaitingHandoff::KEY));
     }
 
     // ---- Signed out: through sign-up ----------------------------------------------------------
@@ -361,7 +363,7 @@ class AgendaMakerPublishTest extends TestCase
         $this->get(route('sign_up', ['agenda' => $token]))
             ->assertOk()
             ->assertSee(__('messages.agenda_signup_note'));
-        $this->assertSame($token, session(AgendaHandoff::SESSION_KEY));
+        $this->assertSame($token, session(WaitingHandoff::KEY));
 
         config(['app.hosted' => true, 'app.is_testing' => false]);
         Notification::fake();
@@ -404,7 +406,7 @@ class AgendaMakerPublishTest extends TestCase
 
         $this->actingAs($owner)->get(route('home'))
             ->assertRedirect(route('event.create', ['subdomain' => $role->subdomain, 'agenda' => $token]));
-        $this->assertFalse(session()->has(AgendaHandoff::SESSION_KEY));
+        $this->assertFalse(session()->has(WaitingHandoff::KEY));
     }
 
     public function test_the_sign_up_page_keeps_only_a_token_shaped_value(): void
@@ -412,8 +414,58 @@ class AgendaMakerPublishTest extends TestCase
         foreach (['short', str_repeat('a', 41), '<script>', ''] as $value) {
             $this->flushSession();
             $this->get(route('sign_up', ['agenda' => $value]))->assertOk();
-            $this->assertNull(session(AgendaHandoff::SESSION_KEY), var_export($value, true).' was kept');
+            $this->assertNull(session(WaitingHandoff::KEY), var_export($value, true).' was kept');
         }
+    }
+
+    /** Two tools' links in one address: one waits, the agenda's, as the form reads them. */
+    public function test_with_both_kinds_in_the_address_the_agenda_is_the_one_that_waits(): void
+    {
+        $agenda = $this->publish();
+        $flyer = ToolHandoff::put('flyer', ['title' => 'Harbor Soul Night']);
+
+        $this->get(route('sign_up', ['agenda' => $agenda, 'flyer' => $flyer]))->assertOk()->assertSee(__('messages.agenda_signup_note'));
+        $this->assertSame($agenda, session(WaitingHandoff::KEY));
+    }
+
+    /** A token opens the form only under its own kind's name. */
+    public function test_a_flyers_token_is_no_agenda_to_the_form(): void
+    {
+        $owner = $this->createOwner();
+        $role = $this->createRole($owner, 'talent');
+        $flyer = ToolHandoff::put('flyer', ['title' => 'Harbor Soul Night']);
+
+        $this->actingAs($owner)->get(route('event.create', ['subdomain' => $role->subdomain, 'agenda' => $flyer]))
+            ->assertOk()
+            ->assertDontSee('data-handoff-guide', false)
+            ->assertDontSee('Harbor Soul Night');
+    }
+
+    /** What a session from before the flyer maker holds, and one that holds no token at all. */
+    public function test_an_older_sessions_agenda_still_waits_and_text_that_is_no_token_does_not(): void
+    {
+        $owner = $this->createOwner();
+        $role = $this->createRole($owner, 'talent');
+        [$older, $newer] = [$this->publish(), ToolHandoff::put('flyer', ['title' => 'Harbor Soul Night'])];
+
+        $this->withSession(['pending_agenda' => $older])->get(route('sign_up'))->assertOk()->assertSee(__('messages.agenda_signup_note'));
+        $this->withSession([WaitingHandoff::KEY => $newer])->get(route('sign_up'))->assertOk()
+            ->assertSee(__('messages.flyer_signup_note'))->assertDontSee(__('messages.agenda_signup_note'));
+
+        $this->actingAs($owner)->get(route('home'))->assertRedirect(route('event.create', ['subdomain' => $role->subdomain, 'flyer' => $newer]));
+        $this->get(route('home'))->assertRedirect(route('event.create', ['subdomain' => $role->subdomain, 'agenda' => $older]));
+        $this->assertFalse(session()->has('pending_agenda'));
+
+        $this->withSession([WaitingHandoff::KEY => 'not a token']);
+        $this->assertStringNotContainsString('add-event', (string) $this->get(route('home'))->headers->get('Location'));
+    }
+
+    public function test_a_type_picked_on_the_way_is_kept_with_an_agenda_waiting(): void
+    {
+        session([WaitingHandoff::KEY => $this->publish(), 'signup_role_type' => 'venue']);
+        $this->assertSame(route('new', ['type' => 'venue'], false), post_signup_redirect_url($this->createOwner()));
+
+        $this->assertSame(route('new', ['type' => 'talent'], false), post_signup_redirect_url($this->createOwner()));
     }
 
     public function test_the_tool_offers_publish_and_says_what_it_sends(): void

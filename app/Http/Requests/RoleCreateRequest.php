@@ -9,6 +9,7 @@ use App\Rules\NoFakeEmail;
 use App\Rules\SquareImage;
 use App\Rules\UsableTimezone;
 use App\Services\GuestPages\Aurora;
+use App\Services\GuestPages\PageDesign;
 use App\Services\Links\WebAddresses;
 use App\Utils\TimezoneUtils;
 use Illuminate\Foundation\Http\FormRequest;
@@ -86,6 +87,8 @@ class RoleCreateRequest extends FormRequest
             // save there. Aurora's own fields go to aurora_settings (App\Services\GuestPages\Aurora).
             'background' => ['sometimes', 'string', Rule::in(Role::BACKGROUNDS)],
             'aurora_palette' => ['nullable', 'string', Rule::in(array_merge(array_keys(Aurora::PALETTES), Aurora::SPECIAL_PALETTES))],
+            'page_design' => ['nullable', 'string', PageDesign::rule()],
+            'publish_flyer' => ['nullable', 'string', 'max:64'],
             'aurora_seed' => ['nullable', 'integer', 'min:0', 'max:65535'],
             'aurora_color1' => ['nullable', 'string', 'regex:/^#[0-9a-fA-F]{6}$/'],
             'aurora_color2' => ['nullable', 'string', 'regex:/^#[0-9a-fA-F]{6}$/'],

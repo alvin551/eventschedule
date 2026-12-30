@@ -141,7 +141,8 @@ class InvoiceNinja
         ]);
     }
 
-    public function createInvoice($clientId, $lineItems, $qrCodeUrl, $sendEmail = false, $publicNotes = null)
+    /** @param  string|null  $privateNotes  what only the owner reads on the invoice */
+    public function createInvoice($clientId, $lineItems, $qrCodeUrl, $sendEmail = false, $publicNotes = null, ?string $privateNotes = null)
     {
         $url = 'invoices';
 
@@ -159,11 +160,18 @@ class InvoiceNinja
             'client_id' => $clientId,
             'public_notes' => $publicNotes,
             'line_items' => $lineItems,
-        ]);
+        ] + ($privateNotes === null ? [] : ['private_notes' => $privateNotes]));
 
         UsageTrackingService::track(UsageTrackingService::INVOICENINJA_INVOICE);
 
         return $invoice;
+    }
+
+    /** The invoice a payment notice is about, as Invoice Ninja sends it along with the payment, or null. */
+    public static function invoiceIn(array $payload, string $invoiceId): ?array
+    {
+        return collect(is_array($payload['invoices'] ?? null) ? $payload['invoices'] : [])
+            ->first(fn ($invoice) => is_array($invoice) && ($invoice['id'] ?? null) === $invoiceId);
     }
 
     /**
@@ -175,7 +183,7 @@ class InvoiceNinja
      * failed. Strip the suffix explicitly instead, and preserve any sub-path the install
      * is mounted under. See GitHub issue #110.
      *
-     * @throws \App\Exceptions\InvoiceNinjaException when the URL is unusable
+     * @throws InvoiceNinjaException when the URL is unusable
      */
     public static function normalizeApiUrl($apiUrl): string
     {
@@ -194,13 +202,13 @@ class InvoiceNinja
         $parts = parse_url($url);
 
         if (! $parts || empty($parts['scheme']) || empty($parts['host'])) {
-            throw new InvoiceNinjaException(__('messages.invalid_url'));
+            throw new InvoiceNinjaException(__('messages.invalid_url'), nothingWasMade: true);
         }
 
         $scheme = strtolower($parts['scheme']);
 
         if (! in_array($scheme, ['http', 'https'], true)) {
-            throw new InvoiceNinjaException(__('messages.invalid_url'));
+            throw new InvoiceNinjaException(__('messages.invalid_url'), nothingWasMade: true);
         }
 
         $base = $scheme.'://'.strtolower($parts['host']);
@@ -267,7 +275,8 @@ class InvoiceNinja
             if ($pinned === null) {
                 throw new InvoiceNinjaException(
                     __('messages.invoiceninja_url_not_allowed'),
-                    'invoiceninja_url_not_allowed'
+                    'invoiceninja_url_not_allowed',
+                    nothingWasMade: true,
                 );
             }
 
@@ -279,13 +288,12 @@ class InvoiceNinja
         $response = curl_init();
         curl_setopt_array($response, $options);
 
-        // Read everything we need before curl_close().
+        // Read everything we need from the handle here.
         $rawResult = curl_exec($response);
         $httpCode = (int) curl_getinfo($response, CURLINFO_HTTP_CODE);
         $redirectUrl = curl_getinfo($response, CURLINFO_REDIRECT_URL);
         $curlErrno = curl_errno($response);
         $curlError = $curlErrno ? curl_error($response) : null;
-        curl_close($response);
 
         if ($curlErrno) {
             $message = 'Invoice Ninja API connection failed: '.$curlError.' (curl error '.$curlErrno.')';
@@ -293,7 +301,7 @@ class InvoiceNinja
                 'url' => $url,
                 'route' => $route,
             ]);
-            throw new InvoiceNinjaException($message, self::curlReasonKey($curlErrno));
+            throw new InvoiceNinjaException($message, self::curlReasonKey($curlErrno), self::neverSent($curlErrno));
         }
 
         if (in_array($httpCode, [301, 302, 303, 307, 308])) {
@@ -309,7 +317,7 @@ class InvoiceNinja
                 'url' => $url,
                 'redirect_url' => $redirectUrl,
             ]);
-            throw new InvoiceNinjaException($message, 'invoiceninja_error_redirect');
+            throw new InvoiceNinjaException($message, 'invoiceninja_error_redirect', nothingWasMade: true);
         }
 
         $result = json_decode($rawResult, true);
@@ -324,7 +332,9 @@ class InvoiceNinja
                 'route' => $route,
                 'response' => mb_substr((string) $rawResult, 0, 2000),
             ]);
-            throw new InvoiceNinjaException($message, self::responseReasonKey($httpCode, $result));
+            // A 4xx is a request turned away at the door. Not a 408: something gave up waiting for an
+            // answer, and what it was waiting for may have been done.
+            throw new InvoiceNinjaException($message, self::responseReasonKey($httpCode, $result), $httpCode >= 400 && $httpCode < 500 && $httpCode !== 408);
         }
 
         return $result['data'];
@@ -344,6 +354,17 @@ class InvoiceNinja
         }
 
         return 'invoiceninja_error_generic';
+    }
+
+    /**
+     * Whether the request cannot have left: the host was not found, refused the connection or failed
+     * the handshake. A timeout is not one of these, because curl gives the same code for a connection
+     * that never opened and for an answer that never came.
+     */
+    private static function neverSent(int $curlErrno): bool
+    {
+        return $curlErrno !== CURLE_OPERATION_TIMEDOUT
+            && in_array($curlErrno, [...self::CURL_UNREACHABLE_ERRORS, ...self::CURL_TLS_ERRORS], true);
     }
 
     /**

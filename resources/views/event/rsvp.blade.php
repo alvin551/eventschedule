@@ -129,7 +129,7 @@
         <input type="hidden" name="event_id" value="{{ \App\Utils\UrlUtils::encodeId($event->id) }}">
         <input type="hidden" name="event_date" value="{{ $date ?? $event->saleEventDateFromStartsAt() }}">
         <input type="hidden" name="subdomain" value="{{ $subdomain }}">
-        @if ($promoterVia = \App\Services\Ticketing\PromoterLinks::codeForForm(request(), $event))
+        @if ($promoterVia = \App\Services\Ticketing\PromoterLinks::codeForForm(\App\Http\Sessions\PromoterTrails::read(request()), $event))
         <input type="hidden" name="via" value="{{ $promoterVia }}">
         @endif
         <x-honeypot />
@@ -137,7 +137,7 @@
         <input type="hidden" name="embed" value="true">
         @endif
         {{-- The language the guest is reading this page in, so their ticket mails follow it
-             (Sale::languageFromRequest() takes only this schedule's two languages). --}}
+             (Sale::guestReads() takes only this schedule's two languages). --}}
         @isset($role)
         <input type="hidden" name="lang" value="{{ $role->displayLanguageCode() }}">
         @endisset
@@ -145,7 +145,7 @@
         @if ($event->rsvp_limit)
         @php $remaining = (new \App\Queries\Events\EventStock($event))->rsvpRemaining($date ?? $event->saleEventDateFromStartsAt()); @endphp
         <div class="mb-6 text-sm gk-rsvp-mute">
-            {{ __('messages.spots_remaining', ['count' => $remaining]) }}
+            {{ trans_choice('messages.spots_remaining', $remaining, ['count' => $remaining]) }}
         </div>
         @endif
 

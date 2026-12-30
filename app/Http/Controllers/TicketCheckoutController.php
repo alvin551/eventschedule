@@ -2,21 +2,28 @@
 
 namespace App\Http\Controllers;
 
+use App\Actions\Accounts\OpenBuyersAccount;
 use App\Actions\Ticketing\CheckOut;
 use App\Actions\Ticketing\Rsvp;
 use App\Actions\Ticketing\RsvpInput;
 use App\Http\Requests\TicketCheckoutRequest;
+use App\Http\Sessions\EventPasswords;
+use App\Http\Sessions\PaymentReturns;
+use App\Http\Sessions\PromoterTrails;
 use App\Models\Event;
 use App\Models\Role;
 use App\Models\Sale;
 use App\Models\User;
 use App\Rules\NoFakeEmail;
+use App\Rules\NotBlocklisted;
+use App\Services\Accounts\Blocklist;
+use App\Services\Accounts\SignupArrival;
 use App\Services\Admin\AuditService;
 use App\Services\Analytics\GuestFunnel;
 use App\Services\Outbound\WebhookService;
 use App\Services\Payments\CheckoutContext;
 use App\Services\Payments\Gateways\PaymentUrlGateway;
-use App\Services\Payments\PaymentGatewayDriver;
+use App\Services\Payments\NextPage;
 use App\Services\Schedules\ScheduleAccess;
 use App\Services\Ticketing\Checkout\LegGate;
 use App\Services\Ticketing\CheckOutRefused;
@@ -24,13 +31,15 @@ use App\Services\Ticketing\EventSelling;
 use App\Services\Ticketing\InstallmentService;
 use App\Services\Ticketing\PromoterLinks;
 use App\Services\Ticketing\SaleSettlementService;
+use App\Support\GuestLanguage;
+use App\Support\GuestVisits;
+use App\Support\PaymentDoor;
 use App\Utils\HoneypotUtils;
 use App\Utils\MoneyUtils;
 use App\Utils\TurnstileUtils;
 use App\Utils\UrlUtils;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Stripe\StripeClient;
 
@@ -55,7 +64,7 @@ class TicketCheckoutController extends Controller
 
         // The language the buyer read this schedule's page in, which every mail about the order
         // follows (Sale::guestLanguage()).
-        $guestLanguage = Sale::languageFromRequest($request, $role);
+        $guestLanguage = GuestLanguage::of($request, $role);
 
         // One leg per event in the cart. A request without legs[] is a single leg built from the
         // flat fields, which is every request the single-event form has ever sent.
@@ -74,7 +83,7 @@ class TicketCheckoutController extends Controller
             session()->flash('cart_submitted', true);
         }
 
-        $legs = LegGate::check($legs, $role, $isMemberOrAdmin, $isCart);
+        $legs = LegGate::check($legs, $role, $isMemberOrAdmin, $isCart, fn (Event $event) => EventPasswords::given($request, $event));
 
         if ($legs instanceof CheckOutRefused) {
             return $this->refused($legs);
@@ -83,40 +92,7 @@ class TicketCheckoutController extends Controller
         $event = $legs[0]['event'];
 
         if (! $user && $request->create_account && config('app.hosted')) {
-
-            $utmParams = session('utm_params', []);
-
-            // Fall back to cookie if session has no UTM data
-            if (empty($utmParams) && $request->cookie('utm_params')) {
-                $utmParams = json_decode($request->cookie('utm_params'), true) ?? [];
-            }
-
-            $user = User::create([
-                'name' => $request->name,
-                'email' => $request->email,
-                'password' => Hash::make($request->password),
-                'timezone' => $event->user->timezone,
-                'language_code' => $event->user->language_code,
-                'utm_source' => $utmParams['utm_source'] ?? null,
-                'utm_medium' => $utmParams['utm_medium'] ?? null,
-                'utm_campaign' => $utmParams['utm_campaign'] ?? null,
-                'utm_content' => $utmParams['utm_content'] ?? null,
-                'utm_term' => $utmParams['utm_term'] ?? null,
-                'referrer_url' => session('utm_referrer_url') ?? $request->cookie('utm_referrer_url'),
-                'landing_page' => session('utm_landing_page') ?? $request->cookie('utm_landing_page'),
-                'signup_intent' => 'ticket',
-            ]);
-
-            session()->forget(['utm_params', 'utm_referrer_url', 'utm_landing_page']);
-
-            // Record the consent the form just took, as Actions\Accounts\RegisterUser does: the Terms
-            // say creating an account is accepting them, so the account carries when it happened.
-            if ($request->boolean('terms')) {
-                $user->forceFill(['terms_accepted_at' => now()])->save();
-            }
-
-            // No follower link: buying a ticket is not following the schedule, and followers get its
-            // newsletters. The checkout's own unticked "Email me updates" box is the way onto its list.
+            $user = $this->makeBuyersAccount($request, $event);
         }
 
         $outcome = app(CheckOut::class)->handle($request->toInput($legs, $subdomain, $user, $guestLanguage));
@@ -125,14 +101,14 @@ class TicketCheckoutController extends Controller
             return $this->refused($outcome);
         }
 
-        GuestFunnel::count('checkout_start', $request, $subdomain);
+        GuestFunnel::count('checkout_start', GuestVisits::of($request), $subdomain);
 
         $sale = $outcome->sale;
         $total = $outcome->total;
         $isEmbed = $request->boolean('embed');
 
         if ($outcome->settled) {
-            return $this->redirectToPurchaseLanding($sale, $event, $isEmbed);
+            return PaymentDoor::show(NextPage::landing($sale, $event, $isEmbed));
         } else {
             // Installment plan, created HERE rather than inside the pricing transaction above.
             // A gift card can zero an order, in which case the branch above marks the sale paid
@@ -172,7 +148,7 @@ class TicketCheckoutController extends Controller
             $gateway = payment_gateways()->get($event->payment_method)
                 ?? payment_gateways()->get('cash');
 
-            return $gateway->startCheckout(new CheckoutContext($sale, $event, $subdomain, $isEmbed));
+            return PaymentDoor::show($gateway->startCheckout(new CheckoutContext($sale, $event, $subdomain, $isEmbed, $request->user())));
         }
     }
 
@@ -286,7 +262,7 @@ class TicketCheckoutController extends Controller
         $user = auth()->user();
         $isMemberOrAdmin = $user && ($user->isMember($subdomain) || $user->isAdmin());
 
-        if ($visibility = (new EventSelling($event))->guestVisibilityFailure($role, $isMemberOrAdmin)) {
+        if ($visibility = (new EventSelling($event))->guestVisibilityFailure($role, $isMemberOrAdmin, EventPasswords::given($request, $event))) {
             abort($visibility === 'not_on_schedule' ? 403 : 404);
         }
 
@@ -296,42 +272,12 @@ class TicketCheckoutController extends Controller
 
         if (! $user && $request->create_account && config('app.hosted')) {
             $request->validate([
-                'email' => ['required', 'string', 'email', 'max:255', 'unique:'.User::class, new NoFakeEmail],
+                'email' => ['required', 'string', 'email', 'max:255', 'unique:'.User::class, new NoFakeEmail, new NotBlocklisted],
                 'password' => ['required', 'string', 'min:8'],
                 'terms' => ['accepted'],
             ]);
 
-            $utmParams = session('utm_params', []);
-            if (empty($utmParams) && $request->cookie('utm_params')) {
-                $utmParams = json_decode($request->cookie('utm_params'), true) ?? [];
-            }
-
-            $user = User::create([
-                'name' => $request->name,
-                'email' => $request->email,
-                'password' => Hash::make($request->password),
-                'timezone' => $event->user->timezone,
-                'language_code' => $event->user->language_code,
-                'utm_source' => $utmParams['utm_source'] ?? null,
-                'utm_medium' => $utmParams['utm_medium'] ?? null,
-                'utm_campaign' => $utmParams['utm_campaign'] ?? null,
-                'utm_content' => $utmParams['utm_content'] ?? null,
-                'utm_term' => $utmParams['utm_term'] ?? null,
-                'referrer_url' => session('utm_referrer_url') ?? $request->cookie('utm_referrer_url'),
-                'landing_page' => session('utm_landing_page') ?? $request->cookie('utm_landing_page'),
-                'signup_intent' => 'ticket',
-            ]);
-
-            session()->forget(['utm_params', 'utm_referrer_url', 'utm_landing_page']);
-
-            // Record the consent the form just took, as Actions\Accounts\RegisterUser does: the Terms
-            // say creating an account is accepting them, so the account carries when it happened.
-            if ($request->boolean('terms')) {
-                $user->forceFill(['terms_accepted_at' => now()])->save();
-            }
-
-            // No follower link: an RSVP is not following the schedule, and followers get its
-            // newsletters. The form's own unticked "Email me updates" box is the way onto its list.
+            $user = $this->makeBuyersAccount($request, $event);
         }
 
         $sale = app(Rsvp::class)->handle($this->rsvpInput($request, $event, $role, $subdomain, $user));
@@ -340,9 +286,38 @@ class TicketCheckoutController extends Controller
             return $this->refused($sale);
         }
 
-        GuestFunnel::count('checkout_start', $request, $subdomain);
+        GuestFunnel::count('checkout_start', GuestVisits::of($request), $subdomain);
 
-        return $this->redirectToPurchaseLanding($sale, $event, $request->boolean('embed'));
+        return PaymentDoor::show(NextPage::landing($sale, $event, $request->boolean('embed')));
+    }
+
+    /** The account asked for with "Create an account" (hosted only), with what the visit carried, which is then used up. */
+    private function makeBuyersAccount(Request $request, Event $event): User
+    {
+        $utmParams = session('utm_params', []);
+
+        // Fall back to cookie if session has no UTM data
+        if (empty($utmParams) && $request->cookie('utm_params')) {
+            $utmParams = json_decode($request->cookie('utm_params'), true) ?? [];
+        }
+
+        $user = app(OpenBuyersAccount::class)->handle(
+            $request->name,
+            $request->email,
+            $request->password,
+            $event->user,
+            new SignupArrival(
+                utm: $utmParams,
+                referrerUrl: session('utm_referrer_url') ?? $request->cookie('utm_referrer_url'),
+                landingPage: session('utm_landing_page') ?? $request->cookie('utm_landing_page'),
+            ),
+            Blocklist::address($request),
+            $request->boolean('terms'),
+        );
+
+        session()->forget(['utm_params', 'utm_referrer_url', 'utm_landing_page']);
+
+        return $user;
     }
 
     /**
@@ -367,56 +342,12 @@ class TicketCheckoutController extends Controller
             phone: $request->input('phone'),
             guests: $request->input('guests', []),
             eventCustomValues: $request->input('event_custom_values', []),
-            language: Sale::languageFromRequest($request, $role),
+            language: GuestLanguage::of($request, $role),
             adConsent: consent_granted('marketing', $request),
             utm: $utmParams,
-            promoterLinkId: PromoterLinks::linkFor($request, $event)?->id,
+            promoterLinkId: PromoterLinks::linkFor(PromoterTrails::read($request), $event)?->id,
             audienceOptIn: $request->boolean('audience_opt_in'),
         );
-    }
-
-    /**
-     * Where a buyer lands after a purchase: the order page when the checkout covered several
-     * events, that leg's own ticket otherwise.
-     *
-     * Every leg keeps its own ticket page and its own scannable QR, so the order page is the only
-     * surface that says the other legs exist at all. Dropping a multi-event buyer on one ticket
-     * hides the rest of what they just paid for - which is why every post-purchase redirect goes
-     * through here rather than building a ticket.view URL by hand.
-     */
-    private function purchaseLandingUrl($sale, $event, bool $isEmbed = false): string
-    {
-        $url = $sale->isOrderPrimary()
-            ? route('ticket.order', ['order_id' => UrlUtils::encodeId($sale->id), 'secret' => $sale->secret])
-            : route('ticket.view', ['event_id' => UrlUtils::encodeId($event->id), 'secret' => $sale->secret]);
-
-        return $isEmbed ? $url.'?embed=true' : $url;
-    }
-
-    /**
-     * Redirect to the purchase landing page, telling the guest cart what was just bought.
-     *
-     * The cart lives in localStorage and is rendered only by the guest layout; both landing pages
-     * go through x-app-layout, so the widget is not there to empty itself. Left alone, the cart
-     * still holds the completed purchase on the buyer's next visit to the schedule, with a live
-     * CHECKOUT button that would charge them for it a second time.
-     *
-     * Flashed rather than cleared unconditionally on the ticket page: a ticket link is permanent
-     * and gets opened long after the fact, and re-opening an old ticket must not silently empty a
-     * cart the buyer has since refilled.
-     */
-    private function redirectToPurchaseLanding($sale, $event, bool $isEmbed = false)
-    {
-        GuestFunnel::countCheckoutDone(request(), $sale);
-        PaymentGatewayDriver::markLanded($sale);
-
-        session()->flash('cart_purchased', $sale->orderLegs()->map(fn ($leg) => [
-            'subdomain' => $leg->subdomain,
-            'event_id' => UrlUtils::encodeId($leg->event_id),
-            'event_date' => (string) $leg->event_date,
-        ])->values()->all());
-
-        return redirect($this->purchaseLandingUrl($sale, $event, $isEmbed));
     }
 
     public function success($subdomain, $sale_id)
@@ -491,7 +422,7 @@ class TicketCheckoutController extends Controller
         // $subdomain route parameter, which nothing validates; a real buyer still gets the ticket
         // link by email, and the webhook settles the sale either way. GHSA-fc2p-5626-5rf4.
         if ($verified) {
-            return $this->redirectToPurchaseLanding($sale, $event, request()->boolean('embed'));
+            return PaymentDoor::show(NextPage::landing($sale, $event, request()->boolean('embed')));
         }
 
         return redirect($event ? $sale->getEventUrl() : '/');
@@ -522,7 +453,7 @@ class TicketCheckoutController extends Controller
             AuditService::log(AuditService::SALE_EXPIRED, $sale->user_id, 'Sale', $sale->id,
                 ['status' => 'unpaid'], ['status' => 'expired'], 'guest_abandon:event_id:'.$sale->event_id);
 
-            PaymentGatewayDriver::flashCancelled($sale);
+            PaymentReturns::flashCancelled($sale);
         }
 
         $event = $sale->event;
@@ -533,7 +464,7 @@ class TicketCheckoutController extends Controller
         // and show-guest falls through to Add to Calendar - so the anchor param is inert rather
         // than broken. No session('error'): show-guest reads that only as a data-show-initial
         // flag and never displays it, and on an RSVP-enabled event it force-opens the RSVP form
-        // with no explanation. What the page does read is PaymentGatewayDriver::flashCancelled(),
+        // with no explanation. What the page does read is PaymentReturns::flashCancelled(),
         // set above: it restores the form and says the payment was cancelled.
         return redirect($cancelRedirectUrl);
     }
@@ -576,7 +507,7 @@ class TicketCheckoutController extends Controller
         );
 
         // This rail builds its own way to the ticket, so it says for itself that an order got there.
-        GuestFunnel::countCheckoutDone(request(), $sale->fresh() ?? $sale);
+        GuestFunnel::countCheckoutDone(GuestVisits::of(request()), $sale->fresh() ?? $sale);
 
         $url = route('ticket.view', ['event_id' => UrlUtils::encodeId($event->id), 'secret' => $sale->secret]);
         if (request()->boolean('embed')) {
@@ -617,7 +548,7 @@ class TicketCheckoutController extends Controller
 
             // The payment page is the organizer's own: the order was not placed, and whether
             // money moved there is not ours to say.
-            PaymentGatewayDriver::flashCancelled($sale, chargeUnknown: true);
+            PaymentReturns::flashCancelled($sale, chargeUnknown: true);
         }
 
         $cancelUrl = $event->getGuestUrl($sale->subdomain, $sale->event_date).'?tickets=true';
@@ -627,7 +558,7 @@ class TicketCheckoutController extends Controller
         // and show-guest falls through to Add to Calendar - so the anchor param is inert rather
         // than broken. No session('error'): show-guest reads that only as a data-show-initial
         // flag and never displays it, and on an RSVP-enabled event it force-opens the RSVP form
-        // with no explanation. What the page does read is PaymentGatewayDriver::flashCancelled(),
+        // with no explanation. What the page does read is PaymentReturns::flashCancelled(),
         // set above: it restores the form and says the payment was cancelled.
         return redirect($cancelUrl);
     }

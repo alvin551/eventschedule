@@ -46,10 +46,11 @@ use Throwable;
  * lang/<locale>/marketing.php). From 2026-10-04 to 2026-10-08 they were built from this copy, and
  * search clicks fell, so a search result no longer follows the default or the winner.
  *
- * A WHOLE-PAGE ROUND (from 2026-11): a variant may name a `page` ('new'; none means 'full',
- * today's homepage). The homepage then prints both pages in one document, the new one hidden, and
- * the picker, the first thing inside #hp, puts data-home on it before either page is parsed, so
- * the pick is still the browser's and the edge still stores one page. A set that names a page is FIXED (isFixed()): the
+ * A WHOLE-PAGE ROUND: a variant may name a `page` ('new' or none, today's homepage; 'full', the one
+ * before it). None is running: the homepage since 2026-12-25 (marketing/daylight/home) prints one page.
+ * To run one, the view prints both in one document and a script in the head says which of them the
+ * browser builds, before either is parsed, so the pick stays the browser's and the edge stores one page
+ * (docs/CACHING.md). A set that names a page is FIXED (isFixed()): the
  * traffic is split evenly and nothing is locked by the code, because clicks do not mean the same
  * thing on two pages with different numbers of buttons, and what the round is judged on (a signup
  * that goes on to save a schedule and an event) arrives days after the visit. A person ends it,
@@ -73,16 +74,16 @@ final class HeroExperiment
     public const EXPERIMENT = 'home_hero';
 
     /** Rendered by the server while the test runs, and to visitors without JS. */
-    public const DEFAULT = 'home_today';
+    public const DEFAULT = 'home_daylight';
 
-    /** The homepage a variant shows: today's, or the new one (marketing/partials/home-new). */
+    /** The homepage a variant shows: the one a page round sets today's against, or today's. */
     public const PAGE_FULL = 'full';
 
     public const PAGE_NEW = 'new';
 
     /**
      * line1/line2 must each fit the 24-character .es-mask budget (see the h1 in
-     * marketing/index.blade.php), and every variant must pass MarketingHeroClaimTest's rules:
+     * marketing/daylight/home.blade.php), and every variant must pass MarketingHeroClaimTest's rules:
      * say "event calendar", say it takes bookings, name no paid plan. HeroExperimentTest
      * checks each one.
      *
@@ -93,10 +94,26 @@ final class HeroExperiment
      *
      * A variant may also carry 'page' => PAGE_NEW (see the class docblock).
      */
-    public const VARIANTS = self::NEW_PAGE_ROUND + [
-        // Round four, from 2026-11-18: a page round, today's homepage ('home_today') against a
-        // completely new one ('home_new'), held in NEW_PAGE_ROUND. Split evenly, ended by a person
-        // on its look dates (LOOK_WEEKS), never by the code.
+    public const VARIANTS = [
+        // The homepage of the 2026-12-25 redesign (marketing/daylight/home), the one page everybody is
+        // shown: a baseline, still counted, and never compared by chance with the pages before it.
+        'home_daylight' => [
+            'line1' => 'Promote and sell',
+            'line2' => 'from your event calendar',
+            'subtitle' => 'One page for your events and your open hours. Sell tickets and take bookings with zero platform fees, and scan people in at the door.',
+        ],
+        // Retired 2026-12-25, stopped by hand two days in, long before its first look: 'pair_lights'
+        // and 'pair_classic' (PAIR_ROUND), the homepage of 2026-12-22 against the one before it.
+        //
+        // Retired 2026-12-22 when the pair round began: 'lights_sell', the new homepage alone, live for
+        // some hours of that day (LIGHTS_ROUND). 'pair_lights' is the same page and words under a new
+        // key, so both pages of the round count from the same moment.
+        //
+        // Retired 2026-12-22, the day it went live: 'home_lights' ("A free event calendar, / your name
+        // in lights."). It left selling to the end of the subtitle.
+        //
+        // Retired 2026-12-22 when the homepage was rewritten: 'home_today' and 'home_new', the page
+        // round in NEW_PAGE_ROUND, level after five weeks.
         //
         // Retired 2026-11-18 when the page round began: 'promote_sell' ("Promote and sell / from
         // your event calendar", the one headline, a baseline from 2026-10-22; 'home_today' is the
@@ -124,18 +141,43 @@ final class HeroExperiment
     ];
 
     /**
-     * Round four, live from 2026-11-18 (VARIANTS is this set): today's page against the new
-     * homepage, "Keep the money" (marketing/partials/home-new, designed 2026-11-18).
-     *
-     * 'home_today' is today's page and headline word for word; 'home_new' is the new page, whose
-     * hero prints this copy, so the rules every variant keeps (24 characters a line, "event
-     * calendar" and bookings in the fold, no paid plan) hold for both heroes.
+     * Round six, from 2026-12-22: the homepage written again that day ('pair_lights') against the one
+     * before it ('pair_classic', which is 'home_today' of round four, page and words), split evenly so
+     * the same traffic meets both. One headline; the subtitle is each page's own. A page round: ended
+     * by a person at a look (LOOK_WEEKS), never by the code.
+     */
+    public const PAIR_ROUND = [
+        'pair_lights' => self::LIGHTS_ROUND['lights_sell'] + ['page' => self::PAGE_NEW],
+        'pair_classic' => self::NEW_PAGE_ROUND['home_today'],
+    ];
+
+    /**
+     * Round five, some hours of 2026-12-22: the homepage was written again from nothing ("your name in
+     * lights"), and stands alone. One arm, a baseline: the
+     * traffic could only have told two pages apart if one were far better, and the last page round
+     * had ended level. The headline is the one the homepage had from 2026-10-22 ('promote_sell', then
+     * 'home_today'), under a key of its own because the page below it is another: with the words the
+     * same, a change in its numbers is the page's.
+     */
+    public const LIGHTS_ROUND = [
+        'lights_sell' => [
+            'line1' => 'Promote and sell',
+            'line2' => 'from your event calendar',
+            'subtitle' => 'Your name in lights, on a page of your own. Sell tickets and take bookings with zero platform fees, paid straight to you.',
+        ],
+    ];
+
+    /**
+     * Round four, 2026-11-18 to 2026-12-22, kept as the shape of a PAGE round (tests/Feature/
+     * HeroExperimentTest): the homepage of the time ('home_today') against a challenger ('home_new'),
+     * which is in the app no more. Their counts stay under these keys.
      */
     public const NEW_PAGE_ROUND = [
         'home_today' => [
             'line1' => 'Promote and sell',
             'line2' => 'from your event calendar',
             'subtitle' => 'One page for your events and your open hours. Sell tickets and take bookings with zero platform fees, and scan people in at the door.',
+            'page' => self::PAGE_FULL,
         ],
         'home_new' => [
             'line1' => 'Fill the room.',
@@ -253,7 +295,16 @@ final class HeroExperiment
     /** The homepage a variant shows. A variant that names none shows today's. */
     public static function pageOf(string $key): string
     {
-        return (self::variants()[$key]['page'] ?? self::PAGE_FULL) === self::PAGE_NEW ? self::PAGE_NEW : self::PAGE_FULL;
+        return (self::variants()[$key]['page'] ?? self::PAGE_NEW) === self::PAGE_FULL ? self::PAGE_FULL : self::PAGE_NEW;
+    }
+
+    /**
+     * Which homepage an account signed up from (users.hero_variant): PAGE_NEW, PAGE_FULL, or null for
+     * one that did not come from the homepage, or came before the test that is running.
+     */
+    public static function homepageOf(?string $key): ?string
+    {
+        return self::isFixed() && self::isVariant($key) ? self::pageOf($key) : null;
     }
 
     /**
@@ -323,7 +374,7 @@ final class HeroExperiment
      * What the homepage needs: the copy to render server-side, and, while the test runs, every
      * variant and its current share for the browser to pick from.
      *
-     * @return array{running: bool, default: array{line1: string, line2: string, subtitle: string}, variants: array, weights: array<string, float>}
+     * @return array{running: bool, default: array{line1: string, line2: string, subtitle: string}, variants: array, weights: array<string, float>, page: string, pages: array<string, string>, both: bool}
      */
     public static function forPage(): array
     {
@@ -334,7 +385,7 @@ final class HeroExperiment
             'weights' => [],
             // The homepage the server prints as the one on show, each variant's page for the
             // picker, and whether the other page is in the document too (a page round in progress).
-            'page' => self::PAGE_FULL,
+            'page' => self::pageOf(self::defaultKey()),
             'pages' => [],
             'both' => false,
         ];
@@ -380,7 +431,7 @@ final class HeroExperiment
             'default' => self::copyOf(self::defaultKey()),
             'variants' => $copy,
             'weights' => $state['weights'],
-            'page' => self::PAGE_FULL,
+            'page' => self::pageOf(self::defaultKey()),
             'pages' => $pages,
             'both' => count(array_unique($pages)) > 1,
         ];

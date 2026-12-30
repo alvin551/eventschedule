@@ -5,11 +5,11 @@ namespace App\Services\Events;
 use App\Models\Event;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\Ticketing\ElsewherePrice;
 use App\Services\Ticketing\TicketPresets;
 use App\Utils\MoneyUtils;
 use Carbon\Carbon;
 use Illuminate\Contracts\Filesystem\Filesystem;
-use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -102,8 +102,10 @@ final class FlyerHandoff
      * rules() are kept, trimmed.
      *
      * @param  array<string, mixed>  $validated
+     * @param  array<string, mixed>  $page  what the flyer's own schedule starts as (FlyerPage), when
+     *                                      it came from the homepage and not from the flyer maker
      */
-    public static function store(array $validated, UploadedFile $image, string $type): string
+    public static function store(array $validated, UploadedFile $image, string $type, array $page = []): string
     {
         $expires = now()->addMinutes(ToolHandoff::TTL_MINUTES)->getTimestamp();
         $path = self::DIR.'/'.$expires.'-'.Str::lower(Str::random(40)).'.'.$type;
@@ -127,7 +129,7 @@ final class FlyerHandoff
             }
         }
 
-        return ToolHandoff::put('flyer', $fields + ['image' => $path]);
+        return ToolHandoff::put('flyer', $fields + ['image' => $path] + ($page ? ['page' => $page] : []));
     }
 
     /** The flyer a token stands for, or null for anything else (expired, made up, an agenda). */
@@ -169,15 +171,17 @@ final class FlyerHandoff
      * The handed-off flyer a new event's save makes its flyer, as a file of its own (SaveEvent's
      * `$flyer`), or null. Only from the token the form was opened with (`handoff_flyer`), only
      * while it is a flyer's with its picture still waiting, and never over a flyer the person
-     * chose since: an upload, an AI flyer or a copy's.
+     * chose since ($ownFlyer): an upload, an AI flyer or a copy's.
      */
-    public static function fileToSave(Request $request): ?UploadedFile
+    public static function fileToSave(mixed $token, bool $ownFlyer): ?UploadedFile
     {
-        if ($request->hasFile('flyer_image') || $request->filled('ai_flyer_image') || $request->filled('clone_flyer_image')) {
-            return null;
-        }
+        return $ownFlyer ? null : self::localCopy(self::find($token));
+    }
 
-        $path = self::imagePath(self::find($request->input('handoff_flyer')));
+    /** A flyer's waiting picture as a file of its own, removed when the request ends; null when it is gone. */
+    public static function localCopy(?array $flyer): ?UploadedFile
+    {
+        $path = self::imagePath($flyer);
         $stream = $path ? self::readStream($path) : null;
         if (! $stream) {
             return null;
@@ -208,7 +212,7 @@ final class FlyerHandoff
      * After a new event's save (EventController::store()): the local copy fileToSave() made goes,
      * and when the save used it, the waiting picture and its hand-off with it.
      */
-    public static function afterSave(Request $request, ?UploadedFile $used): void
+    public static function afterSave(mixed $token, ?UploadedFile $used): void
     {
         if (! $used) {
             return;
@@ -216,7 +220,7 @@ final class FlyerHandoff
         if (is_file($used->getPathname())) {
             @unlink($used->getPathname());
         }
-        self::used($request->input('handoff_flyer'));
+        self::used($token);
     }
 
     /** Deletes a flyer's picture once a save has made it an event's flyer, and the hand-off with it. */
@@ -346,6 +350,8 @@ final class FlyerHandoff
             if (! $free && ($amounts = self::amounts($price))) {
                 $event->ticket_price = min($amounts);
                 $event->ticket_price_max = max($amounts) > min($amounts) ? max($amounts) : null;
+                // "From £60" or "£60+" on the flyer: a starting price with no top.
+                $event->ticket_price_from = $event->ticket_price_max === null && min($amounts) > 0 && ElsewherePrice::saysFrom($price);
                 $event->ticket_currency_code = self::currency($price, (string) $event->ticket_currency_code);
             }
 

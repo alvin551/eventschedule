@@ -9,6 +9,7 @@ use App\Models\Role;
 use App\Services\Backups\BackupExporter;
 use App\Services\Backups\BackupImporter;
 use App\Services\Schedules\ScheduleCategories;
+use App\Services\Translation\TranslationQueue;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
@@ -65,6 +66,37 @@ class TranslationLanguageTargetTest extends TestCase
         $plain = $this->createRole($user, 'talent', ['language_code' => 'en', 'translation_language_code' => 'en']);
         $plainEvent = $this->createEvent($plain, ['name' => 'Show']);
         $this->assertSame('en', $plainEvent->getTranslationLanguageCode());
+    }
+
+    public function test_a_venue_that_does_not_translate_leaves_the_target_to_the_schedule_that_wrote_the_event(): void
+    {
+        $user = $this->createOwner();
+
+        // A curator that translates English into Turkish imports an event at a placeholder venue
+        // and performer the import made, both English to English.
+        $curator = $this->createRole($user, 'curator', ['language_code' => 'en', 'translation_language_code' => 'tr']);
+        $venue = $this->createRole($user, 'venue', ['language_code' => 'en', 'translation_language_code' => 'en']);
+        $talent = $this->createRole($user, 'talent', ['language_code' => 'en', 'translation_language_code' => 'en']);
+        $event = $this->createEvent($venue, ['name' => 'Turkish Rock Night', 'creator_role_id' => $curator->id]);
+        $event->roles()->attach($talent->id, ['is_accepted' => true]);
+        $event->roles()->attach($curator->id, ['is_accepted' => true]);
+
+        $event = Event::with(['roles', 'creatorRole'])->find($event->id);
+        $this->assertSame('en', $event->getLanguageCode());
+        $this->assertSame('tr', $event->getTranslationLanguageCode());
+    }
+
+    public function test_a_venue_that_translates_still_decides_the_target(): void
+    {
+        $user = $this->createOwner();
+
+        $curator = $this->createRole($user, 'curator', ['language_code' => 'en', 'translation_language_code' => 'tr']);
+        $venue = $this->createRole($user, 'venue', ['language_code' => 'en', 'translation_language_code' => 'de']);
+        $event = $this->createEvent($venue, ['name' => 'Konzert', 'creator_role_id' => $curator->id]);
+        $event->roles()->attach($curator->id, ['is_accepted' => true]);
+
+        $event = Event::with(['roles', 'creatorRole'])->find($event->id);
+        $this->assertSame('de', $event->getTranslationLanguageCode());
     }
 
     public function test_changing_target_dispatches_regeneration(): void
@@ -200,6 +232,113 @@ class TranslationLanguageTargetTest extends TestCase
         $event->refresh();
         $this->assertSame('Aggregated (translated)', $event->name_en, 'curator regen must not null aggregated events');
         $this->assertSame(2, (int) $event->translation_attempts);
+    }
+
+    /**
+     * A venue or performer that does not translate leaves the event's target to the schedule
+     * that wrote it (EventTranslations::getTranslationLanguageCode()), so a change of that
+     * schedule's target must reset those events too: they were left holding the old language,
+     * served as the new one and never picked up again.
+     */
+    public function test_a_curators_new_target_resets_its_events_at_a_venue_that_does_not_translate(): void
+    {
+        $user = $this->createOwner();
+        $curator = $this->createRole($user, 'curator', ['language_code' => 'en', 'translation_language_code' => 'tr']);
+        $venue = $this->createRole($user, 'venue', ['language_code' => 'en', 'translation_language_code' => 'en']);
+        $talent = $this->createRole($user, 'talent', ['language_code' => 'en', 'translation_language_code' => 'en']);
+        $event = $this->createEvent($venue, ['name' => 'Rock Night', 'creator_role_id' => $curator->id]);
+        $event->roles()->attach($talent->id, ['is_accepted' => true]);
+        $event->roles()->attach($curator->id, ['is_accepted' => true]);
+        Event::whereKey($event->id)->update(['name_en' => 'Turkish text', 'translation_attempts' => 2]);
+
+        // A venue that DOES translate still decides, and keeps its events' translations.
+        $translatingVenue = $this->createRole($user, 'venue', ['language_code' => 'en', 'translation_language_code' => 'fr']);
+        $kept = $this->createEvent($translatingVenue, ['name' => 'Concert', 'creator_role_id' => $curator->id]);
+        $kept->roles()->attach($curator->id, ['is_accepted' => true]);
+        Event::whereKey($kept->id)->update(['name_en' => 'French text']);
+
+        $curator->forceFill(['translation_language_code' => 'de'])->saveQuietly();
+        (new RegenerateRoleTranslations($curator->fresh()))->handle();
+
+        $this->assertNull($event->fresh()->name_en);
+        $this->assertSame(0, (int) $event->fresh()->translation_attempts);
+        $this->assertSame('French text', $kept->fresh()->name_en);
+    }
+
+    public function test_a_performers_new_target_resets_its_events_at_a_venue_that_does_not_translate(): void
+    {
+        $user = $this->createOwner();
+        $venue = $this->createRole($user, 'venue', ['language_code' => 'en', 'translation_language_code' => 'en']);
+        $talent = $this->createRole($user, 'talent', ['language_code' => 'en', 'translation_language_code' => 'tr']);
+        $event = $this->createEvent($venue, ['name' => 'Rock Night']);
+        $event->roles()->attach($talent->id, ['is_accepted' => true]);
+        Event::whereKey($event->id)->update(['name_en' => 'Turkish text']);
+
+        $talent->forceFill(['translation_language_code' => 'de'])->saveQuietly();
+        (new RegenerateRoleTranslations($talent->fresh()))->handle();
+
+        $this->assertNull($event->fresh()->name_en);
+    }
+
+    /**
+     * Events parked under the old rule (a venue that does not translate decided, so they were
+     * marked done with empty strings) go back on the queue once, so the new rule reaches them.
+     */
+    public function test_events_parked_under_the_old_rule_are_queued_again(): void
+    {
+        $user = $this->createOwner();
+        $curator = $this->createRole($user, 'curator', ['language_code' => 'en', 'translation_language_code' => 'tr']);
+        $venue = $this->createRole($user, 'venue', ['language_code' => 'en', 'translation_language_code' => 'en']);
+        $parked = $this->createEvent($venue, ['name' => 'Rock Night', 'description' => 'Loud', 'creator_role_id' => $curator->id]);
+        $parked->roles()->attach($curator->id, ['is_accepted' => true]);
+        Event::whereKey($parked->id)->update(['name_en' => '', 'description_en' => '', 'short_description_en' => '']);
+
+        // A translating venue decides: what it parked stays parked.
+        $translatingVenue = $this->createRole($user, 'venue', ['language_code' => 'fr', 'translation_language_code' => 'en']);
+        $atTranslating = $this->createEvent($translatingVenue, ['name' => 'Concert', 'creator_role_id' => $curator->id]);
+        Event::whereKey($atTranslating->id)->update(['name_en' => '']);
+
+        // A translation already written is not touched, nor is a past event.
+        $done = $this->createEvent($venue, ['name' => 'Done', 'creator_role_id' => $curator->id]);
+        Event::whereKey($done->id)->update(['name_en' => 'Bitti']);
+        $past = $this->createEvent($venue, ['name' => 'Old', 'creator_role_id' => $curator->id, 'starts_at' => Carbon::now()->subMonth()->format('Y-m-d H:i:s')]);
+        Event::whereKey($past->id)->update(['name_en' => '']);
+
+        $this->assertFalse(TranslationQueue::events()->whereKey($parked->id)->exists());
+
+        $migration = require database_path('migrations/2026_12_17_000000_requeue_events_parked_under_the_old_translation_target.php');
+        $migration->up();
+
+        $this->assertNull($parked->fresh()->name_en);
+        $this->assertNull($parked->fresh()->description_en);
+        $this->assertTrue(TranslationQueue::events()->whereKey($parked->id)->exists());
+        $this->assertSame('', $atTranslating->fresh()->name_en);
+        $this->assertSame('Bitti', $done->fresh()->name_en);
+        $this->assertSame('', $past->fresh()->name_en);
+    }
+
+    public function test_a_change_of_language_that_starts_or_stops_translating_resets_the_events(): void
+    {
+        Queue::fake();
+        $user = $this->createOwner();
+        $venue = $this->createRole($user, 'venue', ['language_code' => 'en', 'translation_language_code' => 'tr']);
+
+        // Turkish into Turkish: the venue stops translating, so its events' target moves elsewhere.
+        $venue->language_code = 'tr';
+        $venue->save();
+        Queue::assertPushed(RegenerateRoleTranslations::class, 1);
+
+        // German into Turkish: it translates again.
+        $venue = $venue->fresh();
+        $venue->language_code = 'de';
+        $venue->save();
+        Queue::assertPushed(RegenerateRoleTranslations::class, 2);
+
+        // A change of language that leaves it translating into the same target moves nothing.
+        $venue = $venue->fresh();
+        $venue->language_code = 'fr';
+        $venue->save();
+        Queue::assertPushed(RegenerateRoleTranslations::class, 2);
     }
 
     public function test_backup_export_import_preserves_translation_target(): void
@@ -612,6 +751,43 @@ class TranslationLanguageTargetTest extends TestCase
         // Legacy used the pivot unconditionally, so the English view showed Hebrew even once the
         // backlog filled. The pivot is not an English string and must not be served as one.
         $this->assertSame('Gemara Masechet Brachot', $event->nameInLanguage('en', $curator));
+    }
+
+    public function test_a_curators_copies_of_listed_events_are_cleared_when_its_language_changes(): void
+    {
+        // Reported 2026-12-14: a curator left on English while writing Romanian listed an event at a
+        // Romanian venue, and the run stored an English copy on the link. Switching the curator to
+        // Romanian still showed that English copy, because a non-empty copy wins for a curator
+        // reading its own language and the run only fills copies that are missing.
+        $user = $this->createOwner();
+        $curator = $this->createCurator($user, ['language_code' => 'en', 'translation_language_code' => 'en']);
+        $venue = $this->createRole($user, 'venue', ['language_code' => 'ro', 'translation_language_code' => 'en']);
+        $event = $this->createEvent($venue, ['name' => 'De la mare la gratar', 'creator_role_id' => $venue->id]);
+        $event->roles()->attach($curator->id, ['is_accepted' => true]);
+        $this->setPivotTranslation($event, $curator, 'From Sea to Grill');
+
+        $curator->language_code = 'ro';
+        $curator->save();
+
+        $pivot = EventRole::where('event_id', $event->id)->where('role_id', $curator->id)->firstOrFail();
+        $this->assertNull($pivot->name_translated);
+        $this->assertSame(0, (int) $pivot->translation_attempts);
+        $this->assertSame('De la mare la gratar', $event->fresh()->nameInLanguage('ro', $curator->fresh()));
+    }
+
+    public function test_a_curators_copies_survive_a_save_that_keeps_its_language(): void
+    {
+        $user = $this->createOwner();
+        $curator = $this->createCurator($user, ['language_code' => 'he', 'translation_language_code' => 'en']);
+        $venue = $this->createRole($user, 'venue', ['language_code' => 'en', 'translation_language_code' => 'he']);
+        $event = $this->createEvent($venue, ['name' => 'Weekly class', 'creator_role_id' => $venue->id]);
+        $event->roles()->attach($curator->id, ['is_accepted' => true]);
+        $this->setPivotTranslation($event, $curator, 'שיעור שבועי');
+
+        $curator->name = 'Renamed curator';
+        $curator->save();
+
+        $this->assertSame('שיעור שבועי', EventRole::where('event_id', $event->id)->where('role_id', $curator->id)->value('name_translated'));
     }
 
     public function test_empty_string_pivot_is_ignored(): void

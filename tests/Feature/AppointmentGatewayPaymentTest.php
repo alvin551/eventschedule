@@ -2,14 +2,28 @@
 
 namespace Tests\Feature;
 
+use App\Http\Sessions\PaymentReturns;
+use App\Jobs\SendQueuedEmail;
+use App\Mail\AppointmentPaymentDue;
+use App\Mail\AppointmentPending;
 use App\Models\AppointmentType;
 use App\Models\Event;
+use App\Models\MarketingDailyStat;
 use App\Models\Sale;
+use App\Models\User;
+use App\Services\Analytics\GuestFunnel;
 use App\Services\Appointments\AppointmentService;
+use App\Services\Payments\PaymentGatewayManager;
+use App\Support\GuestVisits;
+use App\Utils\MoneyUtils;
 use App\Utils\UrlUtils;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+use Stripe\ApiRequestor;
+use Stripe\HttpClient\ClientInterface;
 use Tests\Feature\Concerns\CreatesScheduleData;
 use Tests\TestCase;
 
@@ -229,6 +243,20 @@ class AppointmentGatewayPaymentTest extends TestCase
         $this->assertNull($response->json('redirect_url'));
     }
 
+    /** The merchant's own page calls nothing back, so the guest is mailed the way back at once. */
+    public function test_a_payment_link_type_leads_to_the_link_and_mails_the_way_back(): void
+    {
+        config(['app.hosted' => false, 'mail.default' => 'smtp']);
+        Queue::fake([SendQueuedEmail::class]);
+        $type = $this->paidType(['payment_method' => 'payment_url']);
+        $this->owner->forceFill(['payment_url' => 'https://pay.example.com/me', 'payment_secret' => 'secret'])->save();
+
+        $response = $this->book($type)->assertOk();
+
+        $this->assertSame(['redirect_url' => 'https://pay.example.com/me', 'manage_url' => route('appointments.manage', $this->bookingParams($this->sale()), false)], $response->json());
+        $this->assertCount(1, $this->queuedMailables(AppointmentPaymentDue::class));
+    }
+
     public function test_the_pay_step_redirects_to_a_redirecting_gateway(): void
     {
         $this->book($this->paidType());
@@ -292,7 +320,7 @@ class AppointmentGatewayPaymentTest extends TestCase
         // its own clock.
         $this->assertSame('unpaid', $sale->fresh()->status);
         $this->assertFalse((bool) Event::find($sale->event_id)->is_cancelled);
-        $this->assertFalse(\App\Services\Payments\PaymentGatewayDriver::hasLanded($sale), 'backing out is not a landing');
+        $this->assertFalse(PaymentReturns::hasLanded($sale), 'backing out is not a landing');
 
         $this->get($manage.'?payment=cancelled')->assertOk()
             ->assertSee(__('messages.payment_cancelled_not_charged'))
@@ -346,8 +374,8 @@ class AppointmentGatewayPaymentTest extends TestCase
     {
         $this->owner->forceFill(['invoiceninja_api_key' => 'test-token', 'invoiceninja_company_name' => 'Acme'])->save();
 
-        $this->assertNotContains('invoiceninja', app(\App\Services\Payments\PaymentGatewayManager::class)->appointmentKeys());
-        $this->assertContains('paypal', app(\App\Services\Payments\PaymentGatewayManager::class)->appointmentKeys());
+        $this->assertNotContains('invoiceninja', app(PaymentGatewayManager::class)->appointmentKeys());
+        $this->assertContains('paypal', app(PaymentGatewayManager::class)->appointmentKeys());
 
         $this->actingAs($this->owner)
             ->get(route('role.view_admin', ['subdomain' => $this->role->subdomain, 'tab' => 'appointments', 'new' => 1]))
@@ -414,7 +442,7 @@ class AppointmentGatewayPaymentTest extends TestCase
         // and a second payment would settle as already_paid with nobody told, so the guest who came
         // back from paying is still not asked to pay - nor offered Cancel, which would leave the
         // money with no booking.
-        $this->travel(\App\Services\Payments\PaymentGatewayDriver::LANDED_SECONDS + 1)->seconds();
+        $this->travel(PaymentReturns::LANDED_SECONDS + 1)->seconds();
 
         $this->get($manage)->assertOk()
             ->assertSee(__('messages.ticket_confirming_payment'))
@@ -446,7 +474,7 @@ class AppointmentGatewayPaymentTest extends TestCase
         ]);
 
         $this->get($returnFor($sale))->assertRedirect($manage.'?new=1');
-        $this->travel(\App\Services\Payments\PaymentGatewayDriver::LANDED_SECONDS + 1)->seconds();
+        $this->travel(PaymentReturns::LANDED_SECONDS + 1)->seconds();
 
         // A second booking, paid from the same browser.
         $from = Carbon::now('America/New_York')->addDay()->format('Y-m-d');
@@ -486,12 +514,12 @@ class AppointmentGatewayPaymentTest extends TestCase
         // what the guest has to act on first. Read the other way round, a guest who backed out saw
         // "Request sent" with no way to pay.
         config(['app.hosted' => false, 'mail.default' => 'smtp']);
-        \Illuminate\Support\Facades\Queue::fake();
+        Queue::fake();
 
         $this->book($this->paidType(['requires_approval' => true]));
         $sale = $this->sale();
         $manage = route('appointments.manage', $this->bookingParams($sale));
-        $this->assertEmpty($this->queuedMailables(\App\Mail\AppointmentPending::class), 'no request mail before the payment');
+        $this->assertEmpty($this->queuedMailables(AppointmentPending::class), 'no request mail before the payment');
 
         $this->get($manage)->assertOk()
             ->assertSee(__('messages.appointments_awaiting_payment'))
@@ -511,7 +539,7 @@ class AppointmentGatewayPaymentTest extends TestCase
         $this->assertSame('paid', $sale->fresh()->status);
         $this->assertNull($sale->fresh()->confirmed_at, 'not confirmed until the owner accepts');
         $this->get($manage)->assertOk()->assertSee(__('messages.appointments_request_sent'));
-        $this->assertNotEmpty($this->queuedMailables(\App\Mail\AppointmentPending::class));
+        $this->assertNotEmpty($this->queuedMailables(AppointmentPending::class));
     }
 
     public function test_a_paypal_payment_under_review_is_not_offered_again_or_cancelled(): void
@@ -537,7 +565,7 @@ class AppointmentGatewayPaymentTest extends TestCase
 
         // Past the confirming window, and on a type that also waits for approval: neither a second
         // payment nor a Cancel that would leave PayPal's money with no booking.
-        $this->travel(\App\Services\Payments\PaymentGatewayDriver::LANDED_SECONDS + 1)->seconds();
+        $this->travel(PaymentReturns::LANDED_SECONDS + 1)->seconds();
         $this->get($manage)->assertOk()
             ->assertSee(__('messages.appointments_payment_in_review', ['schedule' => $this->role->name]))
             ->assertDontSee(__('messages.appointments_request_sent'))
@@ -577,7 +605,7 @@ class AppointmentGatewayPaymentTest extends TestCase
             'HTTP_CF_CONNECTING_IP' => '203.0.113.77',
             'REMOTE_ADDR' => '203.0.113.77',
         ];
-        $done = fn () => (int) (\App\Models\MarketingDailyStat::where('date', now()->toDateString())->value('gp_checkouts_done') ?? 0);
+        $done = fn () => (int) (MarketingDailyStat::where('date', now()->toDateString())->value('gp_checkouts_done') ?? 0);
 
         $this->book($this->paidType());
         $sale = $this->sale();
@@ -596,7 +624,7 @@ class AppointmentGatewayPaymentTest extends TestCase
 
         // The same visitor and the same paid sale do count when asked directly, so it is the
         // booking branch that left it out, not the request.
-        \App\Services\Analytics\GuestFunnel::countCheckoutDone(\Illuminate\Http\Request::create('/payments/paypal/return/1', 'GET', server: $browser), $sale->fresh());
+        GuestFunnel::countCheckoutDone(GuestVisits::of(Request::create('/payments/paypal/return/1', 'GET', server: $browser)), $sale->fresh());
         $this->assertSame(1, $done());
     }
 
@@ -741,7 +769,7 @@ class AppointmentGatewayPaymentTest extends TestCase
         ]);
 
         $save(3)->assertSessionHasErrors(['price' => __('messages.payment_method_amount_below_minimum', [
-            'method' => 'Payfast', 'amount' => \App\Utils\MoneyUtils::format(5, 'ZAR'),
+            'method' => 'Payfast', 'amount' => MoneyUtils::format(5, 'ZAR'),
         ])]);
         $this->assertSame('cash', $type->fresh()->payment_method);
 
@@ -763,7 +791,7 @@ class AppointmentGatewayPaymentTest extends TestCase
             ->assertSee(__('messages.appointments_payment_not_set'))
             ->assertSee($link, false);
 
-        $admin = \App\Models\User::factory()->create(['email_verified_at' => now()]);
+        $admin = User::factory()->create(['email_verified_at' => now()]);
         $this->role->users()->attach($admin->id, ['level' => 'admin']);
         $this->actingAs($admin)->get($editor)->assertOk()
             ->assertSee('name="payment_method"', false)
@@ -779,7 +807,7 @@ class AppointmentGatewayPaymentTest extends TestCase
         // price until now: a type repriced after the booking parked the paid sale as amount_mismatch.
         config(['app.hosted' => false, 'services.stripe_platform.secret' => 'sk_test_appointments']);
         $sessions = [];
-        \Stripe\ApiRequestor::setHttpClient(new class($sessions) implements \Stripe\HttpClient\ClientInterface
+        ApiRequestor::setHttpClient(new class($sessions) implements ClientInterface
         {
             public function __construct(private array &$sessions) {}
 
@@ -813,7 +841,7 @@ class AppointmentGatewayPaymentTest extends TestCase
                 ->assertSessionHas('error');
             $this->assertCount(2, $sessions);
         } finally {
-            \Stripe\ApiRequestor::setHttpClient(null);
+            ApiRequestor::setHttpClient(null);
         }
     }
 
@@ -840,7 +868,7 @@ class AppointmentGatewayPaymentTest extends TestCase
     private function queuedMailables(string $class): array
     {
         $found = [];
-        foreach (\Illuminate\Support\Facades\Queue::pushed(\App\Jobs\SendQueuedEmail::class) as $job) {
+        foreach (Queue::pushed(SendQueuedEmail::class) as $job) {
             $ref = new \ReflectionProperty($job, 'mailable');
             $mailable = $ref->getValue($job);
             if ($mailable instanceof $class) {

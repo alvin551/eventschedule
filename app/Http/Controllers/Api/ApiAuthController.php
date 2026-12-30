@@ -2,16 +2,19 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Actions\Accounts\CreateApiKey;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Notifications\SignupVerificationCode;
 use App\Rules\NoFakeEmail;
 use App\Rules\NotBlocklisted;
 use App\Services\Accounts\Blocklist;
+use App\Services\Accounts\StubAccountUtils;
 use App\Services\Admin\AuditService;
 use App\Utils\HoneypotUtils;
 use App\Utils\TimezoneUtils;
 use App\Utils\UrlUtils;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
@@ -144,22 +147,8 @@ class ApiAuthController extends Controller
         $existingUser = User::where('email', $email)->first();
 
         if ($existingUser) {
-            if (! $existingUser->isStub()) {
-                return response()->json([
-                    'error' => 'Validation failed',
-                    'errors' => ['email' => ['Email is already registered']],
-                ], 422);
-            }
-
-            // As on the sign-up page: off hosted nothing has shown that the caller reads this
-            // address, so a waiting account is mailed its set-password link and not handed over.
-            if (! config('app.hosted')) {
-                \App\Services\Accounts\StubAccountUtils::send($existingUser);
-
-                return response()->json([
-                    'error' => 'Validation failed',
-                    'errors' => ['email' => ['This address already has an account waiting. A link to set its password has been emailed to it.']],
-                ], 422);
+            if ($refused = $this->refuseTaken($existingUser)) {
+                return $refused;
             }
 
             // Upgrade stub user (keep its original acquisition context if set)
@@ -187,13 +176,9 @@ class ApiAuthController extends Controller
         // Mark email verified
         $user->email_verified_at = now();
         $user->signup_ip = Blocklist::address($request);
-
-        // Generate API key
-        $plaintextKey = bin2hex(random_bytes(16));
-        $user->api_key = substr(hash('sha256', $plaintextKey), 0, 8);
-        $user->api_key_hash = Hash::make($plaintextKey);
-        $user->api_key_expires_at = now()->addYear();
         $user->save();
+
+        $plaintextKey = app(CreateApiKey::class)->handle($user);
 
         // Increment registration rate limiter
         Cache::put($registerRateKey, $registerAttempts + 1, now()->addHour());
@@ -211,6 +196,35 @@ class ApiAuthController extends Controller
                 ],
             ],
         ], 201, [], JSON_PRETTY_PRINT);
+    }
+
+    /** Why an address that already has an account is not given to whoever registers it, or null when it waits for them. */
+    private function refuseTaken(User $existingUser): ?JsonResponse
+    {
+        if (! $existingUser->isStub()) {
+            return response()->json([
+                'error' => 'Validation failed',
+                'errors' => ['email' => ['Email is already registered']],
+            ], 422);
+        }
+
+        // As on the sign-up page: off hosted nothing has shown that the caller reads this
+        // address, so a waiting account is mailed its set-password link and not handed over.
+        if (! config('app.hosted')) {
+            StubAccountUtils::send($existingUser);
+
+            return response()->json([
+                'error' => 'Validation failed',
+                'errors' => ['email' => ['This address already has an account waiting. A link to set its password has been emailed to it.']],
+            ], 422);
+        }
+
+        // As login() below answers it, and after the code for the same reason.
+        if ($existingUser->isBlocked()) {
+            return response()->json(['error' => 'Account blocked'], 403);
+        }
+
+        return null;
     }
 
     public function login(Request $request)
@@ -253,24 +267,16 @@ class ApiAuthController extends Controller
             return response()->json(['error' => 'This account has two-factor authentication enabled. Please generate an API key from the web UI.'], 403);
         }
 
-        // Check if user already has a valid API key
-        if ($user->api_key_hash && $user->api_key_expires_at && now()->lessThan($user->api_key_expires_at)) {
-            Cache::forget($loginRateKey);
+        $plaintextKey = app(CreateApiKey::class)->handle($user, unlessItWorks: true);
 
+        // Reset login rate limiter on success
+        Cache::forget($loginRateKey);
+
+        if ($plaintextKey === null) {
             return response()->json([
                 'error' => 'An active API key already exists. To generate a new key, disable and re-enable API access in your account settings.',
             ], 409);
         }
-
-        // Generate new API key
-        $plaintextKey = bin2hex(random_bytes(16));
-        $user->api_key = substr(hash('sha256', $plaintextKey), 0, 8);
-        $user->api_key_hash = Hash::make($plaintextKey);
-        $user->api_key_expires_at = now()->addYear();
-        $user->save();
-
-        // Reset login rate limiter on success
-        Cache::forget($loginRateKey);
 
         AuditService::log(AuditService::API_LOGIN, $user->id);
 

@@ -8,12 +8,13 @@ use App\Exceptions\EventCreationLimitException;
 use App\Http\Controllers\Traits\SpeaksRequestLanguage;
 use App\Models\Role;
 use App\Models\User;
-use App\Services\Accounts\GuestAccountService;
 use App\Services\Analytics\RequestFormFunnel;
 use App\Services\Schedules\BookingForm;
 use App\Services\Schedules\ScheduleAccess;
 use App\Services\Schedules\ScheduleCustomFields;
 use App\Services\Schedules\ScheduleLimits;
+use App\Support\GuestAccountDoor;
+use App\Support\GuestVisits;
 use App\Utils\HoneypotUtils;
 use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Http\Request;
@@ -56,7 +57,7 @@ class BookingRequestController extends Controller
             return $elsewhere;
         }
 
-        RequestFormFunnel::count('booking_request_views', 'booking_request_view', $request);
+        RequestFormFunnel::count('booking_request_views', 'booking_request_view', GuestVisits::of($request));
 
         return view('event.booking-request', [
             'role' => $role,
@@ -135,7 +136,7 @@ class BookingRequestController extends Controller
         session()->forget('pending_request_allow_guest');
         session()->forget('pending_request_form');
 
-        RequestFormFunnel::count('booking_request_submissions', 'booking_request_submission', $request);
+        RequestFormFunnel::count('booking_request_submissions', 'booking_request_submission', GuestVisits::of($request, document: true));
 
         return response()->json([
             'success' => true,
@@ -290,9 +291,9 @@ class BookingRequestController extends Controller
                 'account_email' => $request->input('email'),
                 'account_password' => $request->input('password'),
             ]);
-            app(GuestAccountService::class)->createWithCode($request, $role, 'request');
+            GuestAccountDoor::makeWithCode($request, $role, 'request');
         } else {
-            app(GuestAccountService::class)->createAtOnce($request);
+            GuestAccountDoor::makeAtOnce($request);
         }
     }
 

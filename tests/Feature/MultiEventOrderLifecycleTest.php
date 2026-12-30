@@ -2,11 +2,19 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\SendWebhook;
 use App\Models\AnalyticsEventsDaily;
+use App\Models\BoostCampaign;
+use App\Models\Event;
 use App\Models\PromoCode;
+use App\Models\Role;
 use App\Models\Sale;
+use App\Models\Webhook;
+use App\Services\Promotions\PromotionAnalyticsService;
+use App\Traits\HandlesSaleStatusActions;
 use App\Utils\UrlUtils;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Bus;
 use Tests\Feature\Concerns\CreatesScheduleData;
 use Tests\TestCase;
 
@@ -25,7 +33,7 @@ class MultiEventOrderLifecycleTest extends TestCase
     /**
      * Two unpaid legs of one order, on the cash rail - the shape a cart writes.
      *
-     * @return array{0: Sale, 1: Sale, 2: \App\Models\Event, 3: \App\Models\Event, 4: \App\Models\Role}
+     * @return array{0: Sale, 1: Sale, 2: Event, 3: Event, 4: Role}
      */
     private function createTwoLegOrder(string $paymentMethod = 'cash'): array
     {
@@ -88,7 +96,7 @@ class MultiEventOrderLifecycleTest extends TestCase
      *
      * The two guards above leave a legitimate divergence behind: the expiry cascade is narrowed to
      * `unpaid` rows, so a leg collected in cash survives an expired anchor. deleteSale() then took
-     * its "cancel first so Sale::booted releases the inventory" branch only when the anchor itself
+     * its "cancel first so SaleObserver releases the inventory" branch only when the anchor itself
      * was unpaid/paid, and flagged the siblings with a raw query-builder update that fires no model
      * events - so that paid leg's seats were never returned and its revenue stayed on the books,
      * while orderTotalPayment() silently stopped counting it.
@@ -123,7 +131,7 @@ class MultiEventOrderLifecycleTest extends TestCase
 
         $actor = new class
         {
-            use \App\Traits\HandlesSaleStatusActions;
+            use HandlesSaleStatusActions;
 
             public function run(Sale $sale): ?string
             {
@@ -213,7 +221,7 @@ class MultiEventOrderLifecycleTest extends TestCase
         $this->actingAs($role->user)
             ->delete(route('event.delete', [
                 'subdomain' => $role->subdomain,
-                'hash' => \App\Utils\UrlUtils::encodeId($eventA->id),
+                'hash' => UrlUtils::encodeId($eventA->id),
             ]));
 
         // Deleting would destroy the buyers' sale rows through the FK cascade: no refund trail, no
@@ -341,6 +349,22 @@ class MultiEventOrderLifecycleTest extends TestCase
             'a cancelled leg does not transition with the order, so it must not be credited');
     }
 
+    /** Approving announced every leg as paid, the one the owner had cancelled too: whoever listens handed out its tickets. */
+    public function test_approving_a_mismatched_order_announces_only_the_legs_it_paid(): void
+    {
+        Bus::fake([SendWebhook::class]);
+        [$legA, $legB, , , $role] = $this->createTwoLegOrder();
+        Webhook::create(['user_id' => $role->user_id, 'url' => 'https://example.test/hook', 'secret' => 'shh', 'event_types' => ['sale.paid'], 'is_active' => true]);
+        Sale::whereKey($legB->id)->update(['status' => 'cancelled']);
+        Sale::whereKey($legA->id)->update(['status' => 'amount_mismatch']);
+
+        $this->withSession(['admin_password_confirmed_at' => now()->timestamp])->actingAs($this->createOwner(true));
+        $this->post(route('admin.sale.approve', ['sale' => $legA->id]))->assertSessionHas('success');
+
+        $told = Bus::dispatchedAfterResponse(SendWebhook::class)->map(fn ($job) => (new \ReflectionProperty($job, 'payload'))->getValue($job)['data']->id);
+        $this->assertSame([UrlUtils::encodeId($legA->id)], $told->all());
+    }
+
     public function test_a_cancelled_order_returns_the_promo_code_it_took(): void
     {
         [$legA, $legB, $eventA, , $role] = $this->createTwoLegOrder();
@@ -356,7 +380,7 @@ class MultiEventOrderLifecycleTest extends TestCase
 
         // Leg A also uses per-attendee tickets, so it carries guest rows - the shape that makes
         // the counters diverge. checkout() increments once per LEG (2 here), while the decrement
-        // in Sale::booted runs for every ROW, and the cancel cascade saves each guest row
+        // in SaleObserver runs for every ROW, and the cancel cascade saves each guest row
         // individually to release its inventory. Ungated that is 4 give-backs for 2 takes.
         $guestOne = $this->createSale($eventA, $role, [
             'email' => 'guest1@gmail.com', 'payment_amount' => 25, 'status' => 'unpaid',
@@ -401,7 +425,7 @@ class MultiEventOrderLifecycleTest extends TestCase
     {
         [$legA, $legB, $eventA] = $this->createTwoLegOrder();
 
-        $campaign = new \App\Models\BoostCampaign;
+        $campaign = new BoostCampaign;
         $campaign->event_id = $eventA->id;
         $campaign->user_id = $eventA->user_id;
         $campaign->role_id = $eventA->roles->first()->id;
@@ -418,7 +442,7 @@ class MultiEventOrderLifecycleTest extends TestCase
             $leg->saveQuietly();
         }
 
-        $conversions = app(\App\Services\Promotions\PromotionAnalyticsService::class)->conversions($campaign);
+        $conversions = app(PromotionAnalyticsService::class)->conversions($campaign);
 
         $this->assertSame(1, $conversions['count'], 'one boosted checkout is one conversion');
         $this->assertEqualsWithDelta(80.0, $conversions['revenue'], 0.001, 'revenue still spans both legs');

@@ -11,6 +11,7 @@ use App\Models\Role;
 use App\Services\Events\EventTranslationEdits;
 use App\Services\Events\FlyerHandoff;
 use App\Services\Ticketing\ElsewherePrice;
+use App\Services\Ticketing\ElsewhereSaleState;
 use App\Utils\MoneyUtils;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -78,7 +79,7 @@ class EventCreateRequest extends FormRequest
         ], $this->couponDiscountRules($this->input('coupon_discount_type')),
             $this->venueFieldRules(), $this->eventCustomFieldRules(),
             // A correction to the automatic translation (the Translation row under About).
-            EventTranslationEdits::rules(), FaqRows::rules(), ElsewherePrice::rules());
+            EventTranslationEdits::rules(), FaqRows::rules(), ElsewherePrice::rules(), ElsewhereSaleState::rules());
     }
 
     public function messages(): array
@@ -105,6 +106,9 @@ class EventCreateRequest extends FormRequest
     public function toInput(Role $role): SaveEventInput
     {
         // A flyer handed over by the flyer maker (FlyerHandoff) is saved as an upload would be.
-        return SaveEventInput::fromRequest($role, $this, null, true, $role->captureTimezone(), flyer: FlyerHandoff::fileToSave($this), faqs: FaqRows::fromForm($this));
+        $ownFlyer = $this->hasFile('flyer_image') || $this->filled('ai_flyer_image') || $this->filled('clone_flyer_image');
+        $flyer = FlyerHandoff::fileToSave($this->input('handoff_flyer'), $ownFlyer);
+
+        return SaveEventInput::fromRequest($role, $this, null, true, $role->captureTimezone(), flyer: $flyer, faqs: FaqRows::fromForm($this->boolean('faqs_submitted'), $this->input('faqs')));
     }
 }

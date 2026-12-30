@@ -18,7 +18,6 @@ use App\Queue\Worker;
 use App\Services\Admin\AdminAlertService;
 use App\Services\Analytics\GeoIpService;
 use App\Services\AppUpdateService;
-use App\Services\Dashboard\SetupGuide;
 use App\Services\Growth\ReleaseHistory;
 use App\Services\Marketing\GitHubUtils;
 use App\Services\Payments\PaymentGatewayManager;
@@ -29,6 +28,7 @@ use App\Services\Scheduler\ScheduledTaskRecorder;
 use App\Services\Schedules\SchedulePlan;
 use App\Services\Updates\PageVersionCheck;
 use App\Support\BladeJson;
+use App\Support\CurrentSetupGuide;
 use App\Support\LocalDate;
 use App\Support\PluralSelector;
 use App\Support\RetryingRateLimiter;
@@ -303,7 +303,7 @@ class AppServiceProvider extends ServiceProvider
             // toast would say it a second time, in the opposite corner. The flash is dropped
             // here, after the controller and the page body have run and before the shell that
             // renders toasts does, so anything asserting on the redirect still sees it.
-            if (session()->has('message') && SetupGuide::speaksForToast()) {
+            if (session()->has('message') && CurrentSetupGuide::of(request())->speaksForToast()) {
                 session()->forget('message');
             }
         });
@@ -410,6 +410,14 @@ class AppServiceProvider extends ServiceProvider
             $ip = RealtimeTracker::clientIp($request);
 
             return Limit::perMinute(30)->by('guest-count|'.hash_hmac('sha256', $ip.'|'.gmdate('Y-m-d'), (string) config('app.key')));
+        });
+
+        // POST /api/guest-view, a guest page's own view: one post a page. Room for everybody behind
+        // one address (a venue's wifi, a phone network); PageView::recordView() has the daily caps.
+        RateLimiter::for('guest_view', function ($request) {
+            $ip = RealtimeTracker::clientIp($request);
+
+            return Limit::perMinute(300)->by('guest-view|'.hash_hmac('sha256', $ip.'|'.gmdate('Y-m-d'), (string) config('app.key')));
         });
 
         // POST /api/marketing-page, the marketing site's per-page counters (MarketingPageDaily).
@@ -535,7 +543,7 @@ class AppServiceProvider extends ServiceProvider
     /** What the marketing site's views are given. */
     private function registerMarketingComposers(): void
     {
-        View::composer('marketing.partials.header', function ($view) {
+        View::composer('marketing.daylight.header', function ($view) {
             $view->with('githubStars', GitHubUtils::getStars());
         });
 

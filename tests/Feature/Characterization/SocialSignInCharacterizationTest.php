@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Characterization;
 
+use App\Http\Sessions\WaitingSocialLink;
 use App\Models\AuditLog;
 use App\Models\BlocklistEntry;
 use App\Models\Referral;
@@ -9,9 +10,9 @@ use App\Models\Role;
 use App\Models\User;
 use App\Services\Accounts\AccountBlockService;
 use App\Services\Accounts\Blocklist;
-use App\Services\Accounts\SocialLoginUtils;
 use App\Services\Admin\AuditService;
 use App\Services\Marketing\HeroExperiment;
+use App\Support\LastSignInMethod;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\Registered;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -159,7 +160,7 @@ class SocialSignInCharacterizationTest extends TestCase
 
         $this->comeBack($provider, id: 'their-id')
             ->assertRedirect(route('home', absolute: false))
-            ->assertCookie(SocialLoginUtils::LAST_METHOD_COOKIE, $provider);
+            ->assertCookie(LastSignInMethod::COOKIE, $provider);
 
         $this->assertAuthenticatedAs($user);
         $this->assertNotNull($user->fresh()->remember_token);
@@ -290,8 +291,9 @@ class SocialSignInCharacterizationTest extends TestCase
 
         $this->assertGuest();
         $this->assertNull($user->fresh()->facebook_id);
-        $stashed = session(SocialLoginUtils::PENDING_LINK_KEY);
+        $stashed = session(WaitingSocialLink::KEY);
         $this->assertSame(['facebook', 'their-id', 'sam.social@gmail.com'], [$stashed['provider'], $stashed['id'], $stashed['email']]);
+        $this->assertEqualsWithDelta(now()->addMinutes(10)->timestamp, $stashed['expires'], 5);
     }
 
     // Whether a new account may be made
@@ -504,6 +506,19 @@ class SocialSignInCharacterizationTest extends TestCase
         $this->assertFalse(session()->has('pending_no_product_updates'));
     }
 
+    #[DataProvider('providers')]
+    public function test_a_follow_ticked_before_the_provider_is_kept_with_an_account_that_exists(string $provider): void
+    {
+        $member = User::factory()->create([self::column($provider) => 'their-id', 'email' => 'sam.social@gmail.com']);
+        $this->withSession(['pending_follow_consent_dismissed' => true]);
+
+        $this->comeBack($provider);
+
+        $this->assertAuthenticatedAs($member);
+        $this->assertTrue((bool) $member->fresh()->follow_consent_dismissed);
+        $this->assertFalse(session()->has('pending_follow_consent_dismissed'));
+    }
+
     public function test_selfhost_asks_for_no_consent_and_no_referral(): void
     {
         config(['app.hosted' => false, 'app.is_nexus' => false, 'app.allow_registration' => true]);
@@ -541,11 +556,13 @@ class SocialSignInCharacterizationTest extends TestCase
         $this->withSession([
             'utm_params' => ['utm_source' => 'news'], 'utm_referrer_url' => 'https://session.example.org/', 'utm_landing_page' => 'x',
             'guest_language' => 'es', 'referral_code' => 'NOBODY12', HeroExperiment::SESSION_KEY => array_key_first(HeroExperiment::VARIANTS),
+            'signup_arrival_intent' => 'sell',
         ]);
 
         $this->comeBack('google');
 
-        foreach (['utm_params', 'utm_referrer_url', 'guest_language', 'referral_code', HeroExperiment::SESSION_KEY] as $key) {
+        $this->assertSame('sell', $this->account()->arrival_intent);
+        foreach (['utm_params', 'utm_referrer_url', 'guest_language', 'referral_code', HeroExperiment::SESSION_KEY, 'signup_arrival_intent'] as $key) {
             $this->assertFalse(session()->has($key), $key.' was left in the session');
         }
         // This callback's own address is a landing page to CaptureUtmParameters, after the controller.
@@ -565,7 +582,7 @@ class SocialSignInCharacterizationTest extends TestCase
 
         $this->comeBack($provider)
             ->assertRedirect(route('getting-started', absolute: false))
-            ->assertCookie(SocialLoginUtils::LAST_METHOD_COOKIE, $provider);
+            ->assertCookie(LastSignInMethod::COOKIE, $provider);
 
         $user = $this->account();
         $this->assertAuthenticatedAs($user);

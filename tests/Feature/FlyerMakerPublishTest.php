@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Http\Middleware\CacheableMarketingResponse;
+use App\Http\Sessions\WaitingHandoff;
 use App\Models\Event;
 use App\Models\Role;
 use App\Models\User;
@@ -316,6 +317,14 @@ class FlyerMakerPublishTest extends TestCase
         ])->assertRedirect();
         $this->assertStringEndsWith('.png', (string) Event::where('name', 'Replaced')->firstOrFail()->getAttributes()['flyer_image_url']);
         $this->assertNotNull(FlyerHandoff::imagePath(FlyerHandoff::find($replaced)));
+
+        // Or by a flyer the AI drew, or a copy's: neither was issued here, so the event has none.
+        foreach (['ai_flyer_image', 'clone_flyer_image'] as $i => $field) {
+            $kept = $this->publish();
+            $this->post(route('event.store', ['subdomain' => $role->subdomain]), $base + ['name' => 'Other '.$i, 'handoff_flyer' => $kept, $field => 'flyer_other.png'])->assertRedirect();
+            $this->assertNull(Event::where('name', 'Other '.$i)->firstOrFail()->getAttributes()['flyer_image_url'], $field);
+            $this->assertNotNull(FlyerHandoff::imagePath(FlyerHandoff::find($kept)), $field);
+        }
     }
 
     public function test_a_stale_foreign_or_made_up_token_is_harmless(): void
@@ -387,12 +396,12 @@ class FlyerMakerPublishTest extends TestCase
 
         $this->actingAs($user)->get('/flyer-maker/start/'.$token)
             ->assertRedirect(route('new', ['type' => 'talent']))
-            ->assertSessionHas(ToolHandoff::SESSION_KEY, $token);
+            ->assertSessionHas(WaitingHandoff::KEY, $token);
 
         $role = $this->submitNewScheduleForm('talent', ['name' => 'Harbor Arts']);
 
         $this->scheduleStoreResponse->assertRedirect(route('event.create', ['subdomain' => $role->subdomain, 'flyer' => $token]));
-        $this->assertFalse(session()->has(ToolHandoff::SESSION_KEY));
+        $this->assertFalse(session()->has(WaitingHandoff::KEY));
     }
 
     // ---- Signed out: through sign-up ----------------------------------------------------------
@@ -407,7 +416,7 @@ class FlyerMakerPublishTest extends TestCase
             ->assertOk()
             ->assertSee(__('messages.flyer_signup_note'))
             ->assertDontSee(__('messages.agenda_signup_note'));
-        $this->assertSame($token, session(ToolHandoff::SESSION_KEY));
+        $this->assertSame($token, session(WaitingHandoff::KEY));
 
         config(['app.hosted' => true, 'app.is_testing' => false]);
         Notification::fake();
@@ -452,7 +461,7 @@ class FlyerMakerPublishTest extends TestCase
 
         $this->actingAs($owner)->get(route('home'))
             ->assertRedirect(route('event.create', ['subdomain' => $role->subdomain, 'flyer' => $token]));
-        $this->assertFalse(session()->has(ToolHandoff::SESSION_KEY));
+        $this->assertFalse(session()->has(WaitingHandoff::KEY));
     }
 
     // ---- Cleaning up -------------------------------------------------------------------------

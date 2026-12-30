@@ -2,20 +2,21 @@
 
 namespace App\Services\Events;
 
+use App\Actions\Appointments\BookingCancelledBy;
+use App\Actions\Appointments\CancelBooking;
 use App\Actions\Promotions\StopBoosts;
 use App\Actions\Promotions\StopBoostsInput;
 use App\Jobs\NotifyEventCancelled;
-use App\Models\AnalyticsEventsDaily;
 use App\Models\BoostCampaign;
 use App\Models\Event;
 use App\Models\Role;
 use App\Models\Sale;
 use App\Services\Admin\AuditService;
 use App\Services\Calendars\CalendarArrival;
-use App\Services\Mail\EmailService;
 use App\Services\Outbound\WebhookService;
 use App\Services\Schedules\ScheduleCalendars;
 use App\Services\Ticketing\InstallmentService;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
@@ -91,7 +92,7 @@ class EventLifecycleService
         }
 
         // Stop spending and stop charging before the flag flips. Cancelling an event leaves its
-        // sales `paid` on purpose, so nothing below reaches Sale::booted()'s cancel branch: without
+        // sales `paid` on purpose, so nothing below reaches SaleObserver's cancel branch: without
         // the second call a buyer's card goes on being debited monthly for an event that is off.
         if ($cancelBoosts) {
             $this->cancelBoosts($event);
@@ -169,6 +170,34 @@ class EventLifecycleService
     }
 
     /**
+     * Runs $publish, a loop that calls publish() on each of $events (Publish all on a feed, a
+     * feed's own run, the calendar review's Publish all), with what every publish() reads asked
+     * once for all of them instead of once each: the schedules each event is on, with their
+     * plans on hosted (the webhook's Pro gate), the visibility a calendar sync's hold kept, each
+     * owner's webhooks, and what a webhook's payload reads of each event (its creating schedule,
+     * its agenda and its FAQ: read whole whether or not they were loaded before, so the payload is
+     * the same). Each publish() is the same, and nothing one of them writes is what another
+     * reads: it saves its own event, its own hold and its own calendar records, and the webhooks
+     * it starts are sent after the response. A schedule's sync settings are read once for the
+     * batch, as the calendar review's Publish all always read them; the account and the tokens
+     * behind each push are still read for each push (EventCalendarSync), deliberately, so a
+     * connection withdrawn half way (Google's invalid_grant) still stops the pushes after it.
+     *
+     * @template T
+     *
+     * @param  iterable<Event|null>  $events
+     * @param  callable(): T  $publish
+     * @return T
+     */
+    public function publishingTogether(iterable $events, callable $publish): mixed
+    {
+        $events = new EloquentCollection(array_values(array_filter(is_array($events) ? $events : iterator_to_array($events, false))));
+        $events->loadMissing([config('app.hosted') ? 'roles.subscriptions' : 'roles', 'creatorRole', 'parts', 'faqs']);
+
+        return CalendarArrival::knowingWhatWasHeld($events, fn () => WebhookService::readingEachOwnerOnce($publish));
+    }
+
+    /**
      * Make a draft public. An internal event is never public, and neither is a cancelled one:
      * publishing it used to push a cancelled event onto connected calendars as though it were on.
      *
@@ -241,29 +270,19 @@ class EventLifecycleService
     }
 
     /**
-     * Cancel an appointment booking on the owner's side. The live sale is cancelled, and its hook
-     * (AppointmentService::cancelFromSale) soft-cancels the event and frees the slot; the guest is
-     * emailed, and the owner is reminded to refund a booking that was paid for. With no live sale
-     * left, the event is cancelled directly.
+     * Cancel an appointment booking on the owner's side: its sale (CancelBooking), whose hook
+     * soft-cancels the event and frees the slot. With no live sale left, one the organizer deleted
+     * included, the event is cancelled directly and nobody is mailed.
      */
     public function cancelBooking(Event $event): void
     {
         $sale = Sale::where('event_id', $event->id)
+            ->where('is_deleted', false)
             ->whereNotIn('status', ['cancelled', 'refunded', 'expired'])
             ->first();
 
         if ($sale) {
-            $wasPaid = $sale->status === 'paid';
-            $wasPaidMoney = $wasPaid && (float) $sale->payment_amount > 0;
-            $sale->status = 'cancelled';
-            $sale->save();
-            if ($wasPaid) {
-                AnalyticsEventsDaily::decrementSale($event->id, (float) $sale->payment_amount, $sale->created_at->toDateString());
-            }
-            app(EmailService::class)->sendAppointmentGuestCancellation($sale);
-            if ($wasPaidMoney) {
-                app(EmailService::class)->sendAppointmentOwnerCancellation($sale, true);
-            }
+            app(CancelBooking::class)->handle($sale, BookingCancelledBy::Owner);
 
             return;
         }

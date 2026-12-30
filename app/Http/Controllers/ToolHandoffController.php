@@ -2,9 +2,11 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Sessions\WaitingHandoff;
 use App\Models\PageView;
 use App\Services\Events\AgendaHandoff;
 use App\Services\Events\FlyerHandoff;
+use App\Services\Events\FlyerPage;
 use App\Services\Events\ToolHandoff;
 use App\Utils\HoneypotUtils;
 use Illuminate\Http\JsonResponse;
@@ -94,8 +96,12 @@ class ToolHandoffController extends Controller
 
         $param = [ToolHandoff::KINDS[$kind]['param'] => $token];
 
+        // A flyer from the homepage carries the page it was shown on: its name is the address the
+        // first schedule asks for, in the design that page had (RegisteredUserController::keepWhatTheyChose()).
+        $page = FlyerPage::find($token);
+
         if (! $user) {
-            return redirect()->route('sign_up', $param);
+            return redirect()->route('sign_up', $param + ($page ? array_filter(['schedule' => FlyerPage::slug($page), 'design' => $page['design'], 'type' => FlyerPage::scheduleType($page)]) : []));
         }
 
         if ($role = ToolHandoff::scheduleFor($user)) {
@@ -104,9 +110,9 @@ class ToolHandoffController extends Controller
 
         // Signed in and running no schedule yet: the event needs one, so it is made first, and
         // RoleController::store() brings the work to the event form after it.
-        ToolHandoff::remember($token);
+        WaitingHandoff::keep($token);
 
-        return redirect()->route('new', ['type' => 'talent']);
+        return redirect()->route('new', ['type' => FlyerPage::scheduleType($page)]);
     }
 
     /**

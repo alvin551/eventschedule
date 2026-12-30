@@ -152,7 +152,7 @@ Route::middleware(['auth', 'verified', 'app_subdomain', 'active_day'])->group(fu
     Route::get('/new/{type}', [RoleController::class, 'create'])->name('new')->where('type', 'talent|venue|curator');
     Route::post('/validate_address', [RoleController::class, 'validateAddress'])->name('validate_address')->middleware('throttle:25,1440');
     Route::post('/store', [RoleController::class, 'store'])->name('role.store');
-    Route::get('/search-roles', [RoleSearchController::class, 'search'])->name('role.search');
+    Route::get('/search-roles', [RoleSearchController::class, 'search'])->name('role.search')->middleware('throttle:30,1,role_search');
     Route::get('/search-subdomains', [RoleSearchController::class, 'searchSubdomains'])->name('role.search-subdomains');
     Route::get('/search-events/{subdomain}', [RoleSearchController::class, 'searchEvents'])->name('role.search_events');
     Route::get('/admin-edit-event/{hash}', [EventController::class, 'editAdmin'])->name('event.edit_admin');
@@ -626,10 +626,12 @@ Route::middleware(['auth', 'verified', 'app_subdomain', 'active_day'])->group(fu
     Route::post('/{subdomain}/test-import', [RoleController::class, 'testImport'])->name('role.test_import');
     Route::post('/{subdomain}/update-all-categories', [RoleController::class, 'updateAllCategories'])->name('role.update_all_categories');
     Route::post('/{subdomain}/update-all-slugs', [RoleController::class, 'updateAllSlugs'])->name('role.update_all_slugs');
-    Route::get('/{subdomain}/search-youtube', [RoleVideoController::class, 'searchYouTube'])->name('role.search_youtube');
+    // Throttled: each search costs 100 of the install's 10,000 daily YouTube quota units.
+    Route::get('/{subdomain}/search-youtube', [RoleVideoController::class, 'searchYouTube'])->name('role.search_youtube')->middleware('throttle:60,1');
     Route::get('/{subdomain}/match-videos', [RoleVideoController::class, 'getTalentRolesWithoutVideos'])->name('role.talent_roles_without_videos');
     Route::post('/{subdomain}/save-video', [RoleVideoController::class, 'saveVideo'])->name('role.save_video');
     Route::post('/{subdomain}/save-videos', [RoleVideoController::class, 'saveVideos'])->name('role.save_videos');
+    Route::post('/{subdomain}/restore-video-act', [RoleVideoController::class, 'restoreVideoAct'])->name('role.restore_video_act');
     Route::post('/{subdomain}/remove-video', [RoleVideoController::class, 'removeVideo'])->name('role.remove_video')->middleware('throttle:60,1');
 
     Route::post('/{subdomain}/approve-video/{hash}', [EventFanContentController::class, 'approveVideo'])->name('event.approve_video');

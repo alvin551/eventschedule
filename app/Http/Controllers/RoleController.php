@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Actions\Events\PublishFlyer;
 use App\Actions\Media\RemovePicture;
 use App\Actions\Schedules\CreateSchedule;
 use App\Actions\Schedules\CreateScheduleRefused;
@@ -12,8 +13,10 @@ use App\Actions\Schedules\UpdateScheduleRefused;
 use App\Actions\Schedules\ValidateAddress;
 use App\Http\Requests\RoleCreateRequest;
 use App\Http\Requests\RoleUpdateRequest;
+use App\Http\Sessions\WaitingHandoff;
 use App\Models\Event;
 use App\Models\Role;
+use App\Services\Events\FlyerPage;
 use App\Services\Events\SlugPatternUtils;
 use App\Services\Events\ToolHandoff;
 use App\Services\Links\ShortLinks;
@@ -25,6 +28,7 @@ use App\Services\Schedules\ScheduleAddress;
 use App\Services\Schedules\ScheduleCategories;
 use App\Services\Schedules\ScheduleSaveGuard;
 use App\Services\VendorMaps\VendorMapKinds;
+use App\Support\RefusedPosts;
 use App\Utils\UrlUtils;
 use App\View\Schedules\EditSchedulePage;
 use App\View\Schedules\NewSchedulePage;
@@ -114,14 +118,18 @@ class RoleController extends Controller
 
         // The name claimed in the homepage's box (NewSchedulePage names the schedule after it):
         // only a FIRST schedule gets it, and the first visit here after one exists discards it.
-        if (session()->has('signup_schedule_name') && ! $firstSchedule) {
-            session()->forget('signup_schedule_name');
+        // The look picked beside it goes the same way.
+        if (! $firstSchedule) {
+            session()->forget(['signup_schedule_name', 'signup_schedule_look', 'signup_schedule_design']);
         }
 
         // A first-run form, not the 9,680-line settings page. See role/create.blade.php for why
         // the hidden inputs it carries are load-bearing; $data is unchanged so the two views stay
         // interchangeable if this is ever reverted.
-        return view('role/create', $page->load(auth()->user(), $type, $firstSchedule, session('signup_schedule_name')));
+        return view('role/create', $page->load(
+            auth()->user(), $type, $firstSchedule, session('signup_schedule_name'), session('signup_schedule_look'),
+            session('signup_schedule_design'), FlyerPage::find(WaitingHandoff::find()['token'] ?? null),
+        ));
     }
 
     /**
@@ -174,7 +182,38 @@ class RoleController extends Controller
             };
         }
 
-        return $this->nextPage($request, $role, $user);
+        return $this->publishFlyer($request, $role, $user) ?? $this->nextPage($request, $role, $user);
+    }
+
+    /**
+     * A flyer dropped on the homepage: its event goes up with the schedule, which the page said it
+     * would (`publish_flyer`, the token of the flyer it showed, whatever another tab has brought
+     * since), and the person lands on their page as they were shown it. Null when there is none, or
+     * it could not be published: the event form then opens filled in, as it does
+     * for a flyer from the flyer maker.
+     */
+    private function publishFlyer(RoleCreateRequest $request, Role $role, $user): ?RedirectResponse
+    {
+        $page = FlyerPage::find($request->input('publish_flyer'));
+        if (! $page || ! FlyerPage::isReady($page)) {
+            return null;
+        }
+
+        try {
+            app(PublishFlyer::class)->handle($role, $user, $page['flyer']);
+        } catch (\Exception $e) {
+            report($e);
+            // It got as far as the event: that one is put right, and no second one offered.
+            if (! $event = $role->ownEvents()->first()) {
+                return null;
+            }
+            WaitingHandoff::pull();
+
+            return redirect()->route('event.edit', ['subdomain' => $role->subdomain, 'hash' => UrlUtils::encodeId($event->id)])->with('message', __('messages.created_schedule'));
+        }
+        WaitingHandoff::pull();
+
+        return redirect($role->getGuestUrl())->with('message', __('messages.flyer_page_live'));
     }
 
     /** Where the new-schedule page goes once the schedule is made: its Vendor map, the event form, or its Schedule tab. */
@@ -200,7 +239,7 @@ class RoleController extends Controller
 
         // An agenda or a flyer handed over by a free tool (ToolHandoff), kept while the schedule it
         // needed was made: the event form opens with it, on a first schedule or not.
-        $handoff = ToolHandoff::formParams(ToolHandoff::pull());
+        $handoff = ToolHandoff::formParams(WaitingHandoff::pull());
 
         if (session('pending_request') || $isFirstSchedule || $handoff) {
             // Somebody who came to sell lands on the form's Tickets tab, where create() has
@@ -239,7 +278,8 @@ class RoleController extends Controller
 
         $role = Role::with('groups')->subdomain($subdomain)->firstOrFail();
 
-        return view('role/edit', $page->load(auth()->user(), $role));
+        // What a refused save had posted: the page's rows are drawn from it again.
+        return view('role/edit', $page->load(auth()->user(), $role) + ['refusedPost' => RefusedPosts::read()]);
     }
 
     public function update(RoleUpdateRequest $request, $subdomain, UpdateSchedule $updateSchedule): RedirectResponse
@@ -399,7 +439,7 @@ class RoleController extends Controller
         $role->save();
 
         // Its own events: a schedule an event is merely linked to does not rename that event's address.
-        $events = $role->ownEvents()->with('roles')->get();
+        $events = $role->ownEvents()->with(['roles', 'tickets'])->get();
         $count = 0;
         $usedSlugs = [];
 

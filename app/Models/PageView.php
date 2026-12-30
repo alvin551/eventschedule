@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Services\Analytics\GeoIpService;
+use App\Services\Analytics\GuestVisit;
 use App\Services\Realtime\RealtimeTracker;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -380,11 +381,15 @@ class PageView
     }
 
     /**
-     * Record a page view (returns false if bot detected)
+     * Record a page view (returns false if bot detected).
+     *
+     * A page's own script reports most views (GuestViewBeacon, GuestVisits::ofBeacon()); a visit
+     * with no page to report it is the visitor's own request (GuestVisits::of()).
      */
-    public static function recordView(Role $role, ?Event $event, Request $request, ?string $source = null): bool
+    public static function recordView(Role $role, ?Event $event, GuestVisit $visit, ?string $source = null): bool
     {
-        $userAgent = $request->userAgent();
+        $query = $visit->query;
+        $userAgent = $visit->userAgent;
 
         // Skip recording for bots/crawlers
         if (self::isBot($userAgent)) {
@@ -392,11 +397,11 @@ class PageView
         }
 
         // Skip recording for requests with suspicious headers
-        if (self::isSuspiciousRequest($request)) {
+        if ($visit->suspicious) {
             return false;
         }
 
-        $ip = self::clientIp($request);
+        $ip = $visit->address ?: null;
         $ipHash = $ip ? self::getIpHash($ip) : null;
 
         // The role cap now suppresses only the schedule-level aggregates below; the event-level
@@ -420,14 +425,14 @@ class PageView
         }
 
         // Track referrer source (UTM overrides referrer categorization)
-        $referrer = $request->header('referer');
-        $utmSource = $request->query('utm_source');
+        $referrer = $visit->referrer;
+        $utmSource = $query['utm_source'] ?? null;
         $sourceOverride = match ($utmSource) {
             'boost' => 'boost',
             'newsletter' => 'newsletter',
             default => null,
         };
-        if (! $sourceOverride && $request->query('promo')) {
+        if (! $sourceOverride && ! empty($query['promo'])) {
             $sourceOverride = 'promo';
         }
         // Named by the caller, never by the request: 'embed' is an event opened inside the calendar
@@ -442,11 +447,11 @@ class PageView
 
         // Track UTM parameters
         $utmParams = [
-            'source' => $request->query('utm_source'),
-            'medium' => $request->query('utm_medium'),
-            'campaign' => $request->query('utm_campaign'),
-            'content' => $request->query('utm_content'),
-            'term' => $request->query('utm_term'),
+            'source' => $query['utm_source'] ?? null,
+            'medium' => $query['utm_medium'] ?? null,
+            'campaign' => $query['utm_campaign'] ?? null,
+            'content' => $query['utm_content'] ?? null,
+            'term' => $query['utm_term'] ?? null,
         ];
         foreach ($utmParams as $paramType => $paramValue) {
             if (! $scheduleCapped && $paramValue !== null && $paramValue !== '') {

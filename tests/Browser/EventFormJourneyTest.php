@@ -15,6 +15,7 @@ use App\Services\Dashboard\SetupGuide;
 use App\Services\Ticketing\TicketPresets;
 use App\Utils\UrlUtils;
 use Carbon\Carbon;
+use Facebook\WebDriver\WebDriverKeys;
 use Illuminate\Foundation\Testing\DatabaseTruncation;
 use Laravel\Dusk\Browser;
 use Tests\DuskTestCase;
@@ -208,7 +209,7 @@ class EventFormJourneyTest extends DuskTestCase
             $this->openTickets($browser);
             // Ticket types fold to one line once there are several (only the first starts open on
             // an event that exists); open each, as the owner would, before looking inside.
-            $browser->script('window.vueApp.tickets.forEach(function (ticket) { window.vueApp.openTicketCard(ticket); });');
+            $browser->script('window.vueApp.tickets.forEach(function (ticket) { window.vueApp.$refs.ticketTypes.openTicketCard(ticket); });');
             $browser->pause(500);
 
             $read = 'return window.vueApp.tickets.map(function (ticket) {
@@ -221,7 +222,7 @@ class EventFormJourneyTest extends DuskTestCase
             $this->assertSame('Sales dates', $browser->script('return document.querySelector(".event-subrow[data-tab=sales_rules] .event-row-summary").innerText.trim();')[0]);
 
             // A type added on the page starts without them, and opens its own.
-            $browser->script('window.vueApp.addTicket();');
+            $browser->script('window.vueApp.$refs.ticketTypes.addTicket();');
             $browser->pause(800);
             $late = $browser->script($read)[0][2];
             $this->assertFalse($late['shown']);
@@ -284,6 +285,128 @@ class EventFormJourneyTest extends DuskTestCase
             $this->assertSame($count['pickers'], $count['calendars'], 'one calendar for every picker on the page, and none for the types that are gone');
             $this->leave($browser);
         });
+    }
+
+    /**
+     * A date field as a person meets it: the text it shows, and whether pressing it opens a
+     * calendar. The picker's own field is hidden; what is shown is the one it draws.
+     */
+    private function datePickerField(Browser $browser, string $selector): array
+    {
+        $browser->script('document.querySelectorAll(".flatpickr-calendar.open").forEach(function (c) { c.classList.remove("open"); });');
+        $shown = $browser->script('var el = document.querySelector('.json_encode($selector.':not([type=hidden])').'); el.scrollIntoView({ block: "center" }); return el.value;')[0];
+        $browser->click($selector.':not([type=hidden])')->pause(300);
+        $opened = $browser->script('return !! document.querySelector(".flatpickr-calendar.open");')[0];
+        $browser->driver->getKeyboard()->sendKeys(WebDriverKeys::ESCAPE);
+        $browser->pause(200);
+
+        return [$shown, $opened];
+    }
+
+    /**
+     * Removing a row (an included date, a ticket type, a promo code) took the date picker off every
+     * row left: flatpickr's destroy() leaves the instance on its field, and the pickers are built
+     * again only on a field that has none. The dates left could not be changed any more, and an
+     * included date went on showing the date that was removed while it sent the one after it.
+     */
+    public function test_the_rows_left_after_one_is_removed_keep_their_date_pickers(): void
+    {
+        $includeA = now()->addDays(20)->format('Y-m-d');
+        $includeB = now()->addDays(27)->format('Y-m-d');
+        $excludeA = now()->addDays(13)->format('Y-m-d');
+        $excludeB = now()->addDays(41)->format('Y-m-d');
+        $event = $this->ticketEvent(['days_of_week' => '0000010', 'recurring_frequency' => 'weekly', 'recurring_include_dates' => [$includeA, $includeB], 'recurring_exclude_dates' => [$excludeA, $excludeB]]);
+        $salesEnd = now()->addDays(3)->format('Y-m-d');
+        Ticket::where('event_id', $event->id)->where('type', 'General')->update(['sales_end_at' => $salesEnd.' 20:00:00']);
+        $expires = now()->addDays(4)->format('Y-m-d');
+        PromoCode::create(['event_id' => $event->id, 'code' => 'EARLY', 'type' => 'percentage', 'value' => 10, 'is_active' => true, 'expires_at' => now()->addDays(2)->format('Y-m-d').' 12:00:00']);
+        $friends = PromoCode::create(['event_id' => $event->id, 'code' => 'FRIENDS', 'type' => 'percentage', 'value' => 15, 'is_active' => true, 'expires_at' => $expires.' 12:00:00']);
+        $newInclude = now()->addDays(34)->format('Y-m-d');
+        $newEnd = now()->addDays(5)->format('Y-m-d');
+        $newExpiry = now()->addDays(6)->format('Y-m-d');
+
+        $this->browse(function (Browser $browser) use ($event, $includeB, $excludeB, $salesEnd, $expires, $newInclude, $newEnd, $newExpiry) {
+            $this->openExisting($browser, $event);
+            $browser->waitUntil('!! document.querySelector("#recurring-include-dates-items input.datepicker-include-date")', 10)->pause(500);
+            $this->assertTrue($browser->script('return document.querySelector("#recurring-include-dates-items > div:nth-child(1) button").offsetParent !== null;')[0], 'sanity check: the included dates are on screen');
+
+            // The first included date goes; the second is the one shown, and it can be changed.
+            $browser->script('document.querySelector("#recurring-include-dates-items > div:nth-child(1)").scrollIntoView({ block: "center" });');
+            $browser->click('#recurring-include-dates-items > div:nth-child(1) button')->pause(500);
+            $this->assertSame([Carbon::parse($includeB)->format('M j, Y'), true], $this->datePickerField($browser, '#recurring-include-dates-items input.datepicker-include-date'));
+            $browser->script('document.querySelector("#recurring-include-dates-items input.datepicker-include-date")._flatpickr.setDate("'.$newInclude.'", true);');
+
+            // And the first excluded date.
+            $browser->script('document.querySelector("#recurring-exclude-dates-items > div:nth-child(1)").scrollIntoView({ block: "center" });');
+            $browser->click('#recurring-exclude-dates-items > div:nth-child(1) button')->pause(500);
+            $this->assertSame([Carbon::parse($excludeB)->format('M j, Y'), true], $this->datePickerField($browser, '#recurring-exclude-dates-items input.datepicker-exclude-date'));
+
+            // VIP goes; General keeps a sales end that can be changed.
+            $this->openTickets($browser);
+            $browser->script('window.vueApp.tickets.forEach(function (ticket) { window.vueApp.$refs.ticketTypes.openTicketCard(ticket); });');
+            $browser->pause(300);
+            $this->assertSame(['VIP', 'General'], $browser->script('return window.vueApp.tickets.map(function (ticket) { return ticket.type; });')[0]);
+            $browser->script('window.vueApp.$refs.ticketTypes.removeTicket(0);');
+            $browser->pause(500);
+            $this->assertSame([Carbon::parse($salesEnd)->format('M j, Y'), true], $this->datePickerField($browser, 'input.datepicker-ticket-sales-end'));
+            $browser->script('document.querySelector("input.datepicker-ticket-sales-end")._flatpickr.setDate("'.$newEnd.'", true);');
+
+            // EARLY goes; FRIENDS keeps an expiry that can be changed.
+            $this->press($browser, '.ticket-tab[data-tab="promo_codes"]');
+            $browser->script('document.querySelector("[data-ticket-pane=promo_codes] .mb-6 > div:nth-of-type(1) button.ms-auto").scrollIntoView({ block: "center" });');
+            $browser->click('[data-ticket-pane="promo_codes"] .mb-6 > div:nth-of-type(1) button.ms-auto')->pause(500);
+            $this->assertSame([Carbon::parse($expires)->format('M j, Y'), true], $this->datePickerField($browser, '[data-ticket-pane="promo_codes"] input.datepicker-promo-date'));
+            $browser->script('document.querySelector("[data-ticket-pane=promo_codes] input.datepicker-promo-date")._flatpickr.setDate("'.$newExpiry.'", true);');
+            $browser->pause(300);
+
+            $this->save($browser);
+        });
+
+        $saved = Event::findOrFail($event->id);
+        $this->assertSame([$newInclude], $saved->recurring_include_dates);
+        $this->assertSame([$excludeB], $saved->recurring_exclude_dates);
+        $this->assertSame([$newEnd.' 20:00:00'], Ticket::where('event_id', $event->id)->where('is_deleted', false)->where('is_addon', false)->get()->map(fn ($ticket) => Carbon::parse($ticket->sales_end_at)->format('Y-m-d H:i:s'))->all());
+        $this->assertSame(['FRIENDS'], PromoCode::where('event_id', $event->id)->pluck('code')->all());
+        $this->assertSame($newExpiry.' 12:00:00', $friends->fresh()->expires_at->format('Y-m-d H:i:s'));
+    }
+
+    /**
+     * A preset replaces the promo codes, and the codes' rows are drawn by their place: the first of
+     * the preset's codes kept the date picker of the code it replaced, showing that code's expiry
+     * while it sent none, and a code past the number there were had no date picker at all.
+     */
+    public function test_a_preset_over_dated_promo_codes_gives_each_code_its_own_date_picker(): void
+    {
+        $event = $this->ticketEvent();
+        PromoCode::create(['event_id' => $event->id, 'code' => 'EARLY', 'type' => 'percentage', 'value' => 10, 'is_active' => true, 'expires_at' => now()->addDays(2)->format('Y-m-d').' 12:00:00']);
+        $preset = TicketPreset::create(['role_id' => $this->talent->id, 'name' => 'Festival', 'kind' => 'tickets', 'is_default' => false, 'sort_order' => 2, 'settings' => [
+            'currency_code' => 'USD', 'payment_method' => 'cash',
+            'tickets' => [['type' => 'Day pass', 'price' => 30]],
+            'promo_codes' => [['code' => 'FEST10', 'type' => 'percentage', 'value' => 10, 'is_active' => true], ['code' => 'FEST20', 'type' => 'percentage', 'value' => 20, 'is_active' => true]],
+        ]]);
+        $expiry = now()->addDays(8)->format('Y-m-d');
+
+        $this->browse(function (Browser $browser) use ($event, $preset, $expiry) {
+            $this->openExisting($browser, $event);
+            $this->openTickets($browser);
+            $browser->script('window.confirm = function () { return true; };');
+            $this->press($browser, '[data-preset-chip="'.$preset->encodeId().'"]');
+            $browser->pause(800);
+            $this->press($browser, '.ticket-tab[data-tab="promo_codes"]');
+
+            $row = '[data-ticket-pane="promo_codes"] .mb-6 > div:nth-of-type(%d) input.datepicker-promo-date';
+            $this->assertSame(['', true], $this->datePickerField($browser, sprintf($row, 1)), 'no date left over from the code it replaced');
+            $this->assertSame(['', true], $this->datePickerField($browser, sprintf($row, 2)), 'and a calendar for the second code too');
+            $browser->script('document.querySelector('.json_encode(sprintf($row, 2)).')._flatpickr.setDate("'.$expiry.'", true);');
+            $browser->pause(300);
+
+            $this->save($browser);
+        });
+
+        $codes = PromoCode::where('event_id', $event->id)->orderBy('code')->get();
+        $this->assertSame(['FEST10', 'FEST20'], $codes->pluck('code')->all());
+        $this->assertNull($codes[0]->expires_at);
+        $this->assertSame($expiry.' 23:59:00', $codes[1]->expires_at->format('Y-m-d H:i:s'));
     }
 
     public function test_a_preset_chip_fills_the_tab_and_a_hand_edit_puts_it_out(): void
@@ -552,7 +675,7 @@ class EventFormJourneyTest extends DuskTestCase
             $this->openExisting($browser, $event);
             $this->openTickets($browser);
 
-            $browser->script('window.vueApp.addPromoCode();');
+            $browser->script('window.vueApp.$refs.promoCodesEditor.addPromoCode();');
             $browser->pause(300);
             $this->assertFalse($browser->script('return document.getElementById("edit-form").checkValidity();')[0], 'sanity check: while tickets are on, the empty code is a required field');
 
@@ -577,7 +700,7 @@ class EventFormJourneyTest extends DuskTestCase
 
             // On the Event tab, with every row of the Tickets tab closed.
             $browser->script('
-                window.vueApp.addPromoCode();
+                window.vueApp.$refs.promoCodesEditor.addPromoCode();
                 window.vueApp.isDirty = true;
                 window._skipUnsavedWarning = true;
             ');
@@ -640,6 +763,41 @@ class EventFormJourneyTest extends DuskTestCase
         });
 
         $this->assertSame('https://tickets.example.org/jazz', Event::findOrFail($event->id)->registration_url, 'nothing was saved');
+    }
+
+    /**
+     * The ticket status of an event sold elsewhere (ElsewhereSaleState) is a radiogroup: a press is
+     * heard on `change`, saved, and drawn again as picked; and "Starting price" shows only while a
+     * price is typed and "Up to" is empty.
+     */
+    public function test_a_ticket_status_picked_under_tickets_elsewhere_is_saved_and_comes_back(): void
+    {
+        $event = $this->makeEvent(['registration_url' => 'https://tickets.example.org/jazz', 'ticket_price' => 60, 'ticket_currency_code' => 'GBP']);
+        $notYet = '#section-tickets input[name="external_sale_state"][value="not_started"] + span';
+
+        $this->browse(function (Browser $browser) use ($event, $notYet) {
+            $this->openExisting($browser, $event);
+            $this->openTickets($browser);
+
+            $this->assertSame('', $browser->script('return document.querySelector(\'#section-tickets input[name="external_sale_state"]:checked\').value;')[0], 'On sale by default');
+            $this->assertTrue($browser->script('return !! document.getElementById("ticket_price_from");')[0], 'a price and no top: Starting price is offered');
+
+            $this->press($browser, $notYet);
+            $this->assertSame('not_started', $browser->script('return window.vueApp.event.external_sale_state;')[0]);
+            $this->assertTrue($browser->script('return window.vueApp.isDirty;')[0], 'a press is a change');
+            $this->save($browser);
+        });
+
+        $this->assertSame('not_started', Event::findOrFail($event->id)->external_sale_state);
+
+        $this->browse(function (Browser $browser) use ($event) {
+            $this->openExisting($browser, $event);
+            $this->openTickets($browser);
+            $this->assertSame('not_started', $browser->script('return document.querySelector(\'#section-tickets input[name="external_sale_state"]:checked\').value;')[0], 'still picked after a reload');
+
+            $browser->type('#ticket_price_max', '100')->pause(300);
+            $this->assertFalse($browser->script('return !! document.getElementById("ticket_price_from");')[0], 'a top makes it a range: no Starting price');
+        });
     }
 
     /**
@@ -1073,7 +1231,7 @@ class EventFormJourneyTest extends DuskTestCase
             $this->openExisting($browser, $event, '#section-participants');
             $browser->waitUntil('document.getElementById("section-participants").style.display === "block"', 10);
 
-            $browser->script('window.vueApp.showAddMemberForm();');
+            $browser->script('window.vueApp.$refs.lineupEditor.showAddMemberForm();');
             $browser->waitFor('#member_name', 5)
                 ->type('#member_name', 'Bleeding Gums Murphy')
                 ->type('#member_email', 'murphy@gmail.com')
@@ -1084,8 +1242,8 @@ class EventFormJourneyTest extends DuskTestCase
             $browser->pause(300);
             $state = $browser->script('return {
                 moved: document.getElementById("section-agenda").style.display,
-                name: window.vueApp.memberName,
-                phoneWired: !! window.vueApp.phoneInputInstances["member_phone_input"],
+                name: window.vueApp.$refs.lineupEditor.memberName,
+                phoneWired: !! window.vueApp.$refs.lineupEditor.phoneInputInstances["member_phone_input"],
             };')[0];
             $this->assertSame('block', $state['moved']);
             $this->assertSame('Bleeding Gums Murphy', $state['name']);
@@ -1106,7 +1264,7 @@ class EventFormJourneyTest extends DuskTestCase
 
         $this->browse(function (Browser $browser) use ($event) {
             $this->openExisting($browser, $event, '#section-participants');
-            $browser->script('window.vueApp.showAddMemberForm();');
+            $browser->script('window.vueApp.$refs.lineupEditor.showAddMemberForm();');
             $browser->waitFor('#member_email', 5)->type('#member_email', 'noname@gmail.com')->pause(200);
 
             $browser->script('window.showEventSection("section-details"); window._skipUnsavedWarning = true; document.getElementById("edit-form").requestSubmit();');
@@ -1116,7 +1274,7 @@ class EventFormJourneyTest extends DuskTestCase
                 onForm: window.location.pathname.includes("edit-event"),
                 tab: document.getElementById("section-participants").style.display,
                 focused: document.activeElement && document.activeElement.id,
-                email: window.vueApp.memberEmail,
+                email: window.vueApp.$refs.lineupEditor.memberEmail,
             };')[0];
             $this->assertTrue($state['onForm'], 'the save waited');
             $this->assertSame('block', $state['tab']);

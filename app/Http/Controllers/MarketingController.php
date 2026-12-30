@@ -23,7 +23,7 @@ class MarketingController extends Controller
      */
     public function index()
     {
-        return view('marketing.index', [
+        return view('marketing.daylight.home', [
             'discoverEvents' => DiscoveryWalls::home(),
             'hero' => HeroExperiment::forPage(),
             // The operator's quotes, nexus only: the homepage elsewhere is a selfhost's own.
@@ -100,7 +100,7 @@ class MarketingController extends Controller
      */
     public function selfHost()
     {
-        return view('marketing.selfhost', [
+        return view('marketing.daylight.selfhost', [
             'githubStars' => GitHubUtils::getStars(),
         ]);
     }

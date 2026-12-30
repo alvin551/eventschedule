@@ -8,7 +8,6 @@ use App\Models\Role;
 use App\Services\Media\ImageUtils;
 use App\View\Schedules\ScheduleLook;
 use Illuminate\Database\QueryException;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 
@@ -174,15 +173,22 @@ final class Aurora
     }
 
     /**
-     * A new schedule's Aurora: a random palette, its accent and a random arrangement.
+     * A new schedule's Aurora: a palette, its accent and a random arrangement. The palette is the
+     * one picked on the homepage before signing up (isLook()), and a random one without a pick.
      *
      * @return array{palette: string, accent: string, seed: int}
      */
-    public static function randomStart(): array
+    public static function randomStart(mixed $look = null): array
     {
-        $palette = array_rand(self::PALETTES);
+        $palette = self::isLook($look) ? $look : array_rand(self::PALETTES);
 
         return ['palette' => $palette, 'accent' => self::PALETTES[$palette]['accent'], 'seed' => self::randomSeed()];
+    }
+
+    /** One of the curated palettes, by name: what a sign-up link may carry (?look=). */
+    public static function isLook(mixed $look): bool
+    {
+        return is_string($look) && isset(self::PALETTES[$look]);
     }
 
     public static function isPalette(?string $palette): bool
@@ -404,7 +410,7 @@ final class Aurora
      * The three colour fields are read only for Custom (a colour input always posts a value), and
      * Match header is sampled here from the picture the save leaves the schedule with.
      */
-    public static function saveFromRequest(Role $role, Request|ScheduleForm $request): void
+    public static function saveFromForm(Role $role, ScheduleForm $request): void
     {
         // What the post did not carry is kept, as every other part of a schedule save keeps it.
         $stored = $role->auroraSetting;
@@ -438,7 +444,7 @@ final class Aurora
     /**
      * Sample the header again for a schedule on the Match header palette, so the light follows
      * the picture: called by the header's variants job once an upload's copies exist. A header
-     * changed on the form is sampled by saveFromRequest(), and for() never uses colours of a
+     * changed on the form is sampled by saveFromForm(), and for() never uses colours of a
      * header that has no picture.
      */
     public static function refreshHeaderColors(Role $role): void

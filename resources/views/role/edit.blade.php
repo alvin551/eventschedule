@@ -5,13 +5,10 @@
         // and it renders again in the Style > Advanced section further down.
         $logoWallRoles = (new \App\View\Schedules\ScheduleLook($role))->logoWallRoles();
 
-        // The schedule's own photo gallery (partials/gallery-section), on an existing schedule only:
-        // a new one is never on a paid plan, so the section would be nothing but an upsell during
-        // sign-up. Modes as on the event form.
-        if ($role->exists) {
-            $galleryState = \App\Services\Media\GalleryUtils::editorState($role, null, auth()->user());
-            $galleryMode = is_demo_mode() ? 'readonly' : ($role->isPro() ? 'edit' : (count($galleryState['images']) ? 'downgraded' : 'locked'));
-        }
+        // The schedule's own photo gallery (partials/gallery-section). Modes as on the event form.
+        $galleryEditor = new \App\View\Schedules\GalleryEditor($role, auth()->user());
+        $galleryState = $galleryEditor->state();
+        $galleryMode = $galleryEditor->mode();
 
         // The form's script is a Vite module that must run ahead of resources/js/app.js; layouts/app
         // lists it before that entry (resources/js/pages/role-edit.js).
@@ -204,6 +201,10 @@
             gap: 0.5rem;
             min-width: 0;
         }
+        /* A refusal of the word, under both of its fields. */
+        .sched-label-error {
+            grid-column: 1 / -1;
+        }
         @media (min-width: 640px) {
             .sched-label-fields.has-second {
                 grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -302,7 +303,7 @@
         // What its short links and sub-schedules hang off. The same address, except for a selfhost
         // install's home schedule (App\Support\HomeSchedule): its page is at the site's root,
         // and everything under it stays under its path.
-        $schedulePathBase = $role->exists ? (new \App\Services\Schedules\ScheduleUrls($role))->guestPathBase(true) : '';
+        $schedulePathBase = (new \App\Services\Schedules\ScheduleUrls($role))->guestPathBase(true);
         // Split by hand: parse_url() mangles a non-ASCII host on macOS.
         $scheduleLinkText = $scheduleUrl ? \App\Services\Links\WebAddresses::clean($scheduleUrl) : '';
         $scheduleLinkSlash = strpos($scheduleLinkText, '/');
@@ -329,97 +330,6 @@
         // A tab's line is the page's words around somebody's names: on a Hebrew or Arabic page it
         // runs right to left even when it starts with a Latin name ("Google, Outlook", "Stripe: ...").
         $summaryDir = is_rtl() ? 'rtl' : 'auto';
-
-        // The words the tabs' and rows' one-line summaries are made of (see the page script).
-        $summaryWords = [
-            'aurora_still' => __('messages.aurora_still'),
-            'none' => __('messages.none'),
-            'comments' => __('messages.fan_comments_enabled'),
-            'photos' => __('messages.fan_photos_enabled'),
-            'videos_label' => __('messages.fan_videos_enabled'),
-            'requests' => __('messages.requests'),
-            'fan_content' => __('messages.fan_content'),
-            'feedback' => __('messages.feedback'),
-            'carpool' => __('messages.carpool'),
-            'sponsors' => __('messages.sponsors'),
-            'sponsors_hidden' => __('messages.sponsors_hidden'),
-            'venue_map' => __('messages.venue_map'),
-            'venue_map_starts_open' => __('messages.venue_map_starts_open'),
-            'custom_css' => __('messages.custom_css'),
-            'email' => __('messages.email'),
-            'not_connected' => __('messages.settings_not_connected'),
-            'gallery_prompt' => __('messages.gallery_add_first'),
-            // Not the address: it is under the page's title, and the line holds some 25 characters.
-            'settings_holds' => implode(', ', [__('messages.settings_group_new_events'), __('messages.notifications')]),
-            'new_events' => __('messages.settings_group_new_events'),
-            // An empty tab: a prompt where adding is the next step, a quiet state everywhere else.
-            'prompt_address' => __('messages.summary_prompt_address'),
-            'prompt_sources' => __('messages.summary_prompt_sources'),
-            'nothing_added' => __('messages.summary_nothing_added'),
-            'all_off' => __('messages.summary_all_off'),
-            'defaults' => __('messages.summary_defaults'),
-            'not_set_up' => __('messages.summary_not_set_up'),
-            'none_connected' => __('messages.settings_none_connected'),
-            'announcement' => __('messages.summary_announcement'),
-            'background' => __('messages.background'),
-            'subschedules' => __('messages.subschedules'),
-            'custom_fields' => __('messages.custom_fields'),
-            'categories' => __('messages.categories'),
-            'custom_labels' => __('messages.custom_labels'),
-            'feeds' => __('messages.feeds'),
-            'has_feeds' => $role->exists && $role->subdomain && \App\Models\EventFeed::namesFor($role) !== [],
-            'gallery_mode' => $galleryMode,
-            'gallery_hidden' => __('messages.gallery_hidden_title'),
-            // A row's line: one switch is On or Off, several are named or "All on" / "All off".
-            'on' => __('messages.summary_on'),
-            'off' => __('messages.summary_off'),
-            'all_on' => __('messages.summary_all_on'),
-            'week_starts' => __('messages.summary_week_starts', ['day' => ':day']),
-            'hours_12' => __('messages.settings_12_hour'),
-            'hours_24' => __('messages.settings_24_hour'),
-            'past_events_hidden' => __('messages.summary_past_events_hidden'),
-            'next_event_hidden' => __('messages.summary_next_event_hidden'),
-            'performers_off' => __('messages.summary_performers_off'),
-            'approval_required' => __('messages.summary_approval_required'),
-            'signup_panel' => __('messages.summary_signup_panel'),
-            'notify_card' => __('messages.summary_notify_card'),
-            'accessibility_widget' => __('messages.summary_accessibility_widget'),
-            'promotions_hidden' => __('messages.summary_promotions_hidden'),
-            'on_network' => __('messages.summary_on_network'),
-            'default_sender' => __('messages.summary_default_sender'),
-            'custom_text' => __('messages.summary_custom_text'),
-            'default_text' => __('messages.summary_default_text'),
-            'sync_to' => __('messages.sync_summary_to', ['calendar' => ':calendar']),
-            'sync_from' => __('messages.sync_summary_from', ['calendar' => ':calendar']),
-            'sync_both' => __('messages.sync_summary_both'),
-            'sync_off' => __('messages.sync_summary_off'),
-            'gallery_one' => trans_choice('messages.gallery_photo_count', 1, ['count' => 1]),
-            'gallery_many' => trans_choice('messages.gallery_photo_count', 2, ['count' => ':count']),
-            'money' => \App\Utils\MoneyUtils::displayRules(),
-            // The saved direction, for a member who has no radios to read. Empty for an owner
-            // whose account is not connected: the row offers to connect it, and says so.
-            'google_direction' => auth()->id() === $role->user_id && ! auth()->user()?->google_token ? '' : (string) $role->sync_direction,
-            'microsoft_direction' => auth()->id() === $role->user_id && ! auth()->user()?->microsoft_token ? '' : (string) $role->microsoft_sync_direction,
-            // Page content and Tickets are said by what is in them, in the order of their rows.
-            'social_links' => __('messages.social_links'),
-            'videos' => __('messages.videos'),
-            'gallery' => __('messages.gallery'),
-            'accommodation' => __('messages.accommodation'),
-            'ticket_presets' => __('messages.ticket_presets'),
-            'gift_cards' => __('messages.tickets_row_gift_cards'),
-            'reminders' => __('messages.ticket_reminders'),
-            'mailing_list' => __('messages.engagement_row_mailing_list'),
-            'auto_import' => __('messages.auto_import_settings'),
-            'banner_is_pro' => $role->isPro(),
-            'preset_default' => __('messages.ticket_preset_default'),
-            'preset_team' => __('messages.ticket_presets_team_summary'),
-            'gallery_count' => count($galleryState['images'] ?? []),
-            'email_failing' => (new \App\Services\Schedules\ScheduleMailServer($role))->isEmailSettingsFailureActive() ? __('messages.email_settings_failed_warning_title') : '',
-            // "Connected" is said of a schedule that syncs, not of an account that could.
-            'google_connected' => (bool) $role->sync_direction,
-            'microsoft_connected' => (bool) $role->microsoft_sync_direction,
-            'caldav_connected' => (new \App\Services\Schedules\ScheduleCalendars($role))->hasCalDAVSettings(),
-        ];
     @endphp
 
     {{-- The page's title with the schedule's public address under it, as on the event form. Cancel
@@ -449,7 +359,7 @@
     </form>
     @endif
 
-    @if ($role->exists && $role->notification_email && ! $role->notification_email_verified_at)
+    @if ($role->notification_email && ! $role->notification_email_verified_at)
     {{-- The shared notification address's resend button, outside #edit-form because forms cannot
          nest; the button in the Notifications tab points here with form="". --}}
     <form id="notification-email-resend-form" action="{{ route('role.notification_email.resend', ['subdomain' => $role->subdomain]) }}" method="POST">
@@ -458,15 +368,13 @@
     @endif
 
     <form method="post"
-        action="{{ $role->exists ? route('role.update', ['subdomain' => $role->subdomain]) : route('role.store') }}"
+        action="{{ route('role.update', ['subdomain' => $role->subdomain]) }}"
         enctype="multipart/form-data"
         novalidate
         id="edit-form">
 
         @csrf
-        @if($role->exists)
         @method('put')
-        @endif
 
         <div class="py-5">
             <div class="mx-auto lg:grid lg:grid-cols-12 lg:gap-6">
@@ -486,7 +394,7 @@
                             </a>
                             {{-- Second for a curator: pulling events in from other schedules is the curator's main
                                  job, and this sat ninth. --}}
-                            @if ($role->exists && $role->isCurator())
+                            @if ($role->isCurator())
                             <a href="#section-sources" class="section-nav-link" data-section="section-sources">
                                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-5 h-5">
                                     <path stroke-linecap="round" stroke-linejoin="round" d="M9 3.75H6.912a2.25 2.25 0 0 0-2.15 1.588L2.35 13.177a2.25 2.25 0 0 0-.1.661V18a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18v-4.162c0-.224-.034-.447-.1-.661L19.24 5.338a2.25 2.25 0 0 0-2.15-1.588H15M2.25 13.5h3.86a2.25 2.25 0 0 1 2.012 1.244l.256.512a2.25 2.25 0 0 0 2.013 1.244h3.218a2.25 2.25 0 0 0 2.013-1.244l.256-.512a2.25 2.25 0 0 1 2.013-1.244h3.859M12 3v8.25m0 0-3-3m3 3 3-3" />
@@ -535,7 +443,6 @@
                                 </span>
                                 <span class="section-nav-dot" data-dirty-dot="section-style" hidden></span>
                             </a>
-                            @if ($role->exists)
                             <a href="#section-page" class="section-nav-link" data-section="section-page">
                                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-5 h-5">
                                     <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 7.125C2.25 6.504 2.754 6 3.375 6h6c.621 0 1.125.504 1.125 1.125v3.75c0 .621-.504 1.125-1.125 1.125h-6a1.125 1.125 0 01-1.125-1.125v-3.75zM14.25 8.625c0-.621.504-1.125 1.125-1.125h5.25c.621 0 1.125.504 1.125 1.125v8.25c0 .621-.504 1.125-1.125 1.125h-5.25a1.125 1.125 0 01-1.125-1.125v-8.25zM3.75 16.125c0-.621.504-1.125 1.125-1.125h5.25c.621 0 1.125.504 1.125 1.125v2.25c0 .621-.504 1.125-1.125 1.125h-5.25a1.125 1.125 0 01-1.125-1.125v-2.25z" />
@@ -546,7 +453,6 @@
                                 </span>
                                 <span class="section-nav-dot" data-dirty-dot="section-page" hidden></span>
                             </a>
-                            @endif
                             <a href="#section-subschedules" class="section-nav-link" data-section="section-subschedules">
                                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-5 h-5">
                                     <path stroke-linecap="round" stroke-linejoin="round" d="M10.5 6h9.75M10.5 6a1.5 1.5 0 1 1-3 0m3 0a1.5 1.5 0 1 0-3 0M3.75 6H7.5m3 12h9.75m-9.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-3.75 0H7.5m9-6h3.75m-3.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-9.75 0h9.75" />
@@ -567,7 +473,6 @@
                                 </span>
                                 <span class="section-nav-dot" data-dirty-dot="section-engagement" hidden></span>
                             </a>
-                            @if ($role->exists)
                             <a href="#section-tickets" class="section-nav-link" data-section="section-tickets">
                                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-5 h-5">
                                     <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 6v.75m0 3v.75m0 3v.75m0 3V18m-9-5.25h5.25M7.5 15h3M3.375 5.25c-.621 0-1.125.504-1.125 1.125v3.026a2.999 2.999 0 010 5.198v3.026c0 .621.504 1.125 1.125 1.125h17.25c.621 0 1.125-.504 1.125-1.125v-3.026a2.999 2.999 0 010-5.198V6.375c0-.621-.504-1.125-1.125-1.125H3.375z" />
@@ -578,7 +483,6 @@
                                 </span>
                                 <span class="section-nav-dot" data-dirty-dot="section-tickets" hidden></span>
                             </a>
-                            @endif
                             <a href="#section-settings" class="section-nav-link" data-section="section-settings">
                                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-5 h-5">
                                     <path stroke-linecap="round" stroke-linejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.324.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 011.37.49l1.296 2.247a1.125 1.125 0 01-.26 1.431l-1.003.827c-.293.24-.438.613-.431.992a6.759 6.759 0 010 .255c-.007.378.138.75.43.99l1.005.828c.424.35.534.954.26 1.43l-1.298 2.247a1.125 1.125 0 01-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.57 6.57 0 01-.22.128c-.331.183-.581.495-.644.869l-.213 1.28c-.09.543-.56.941-1.11.941h-2.594c-.55 0-1.02-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 01-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 01-1.369-.49l-1.297-2.247a1.125 1.125 0 01.26-1.431l1.004-.827c.292-.24.437-.613.43-.992a6.932 6.932 0 010-.255c.007-.378-.138-.75-.43-.99l-1.004-.828a1.125 1.125 0 01-.26-1.43l1.297-2.247a1.125 1.125 0 011.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.087.22-.128.332-.183.582-.495.644-.869l.214-1.281z" />
@@ -648,10 +552,6 @@
                                 @endif
                             @endif
                         </h2>
-
-                        @if(! $role->exists)
-                        <input type="hidden" name="type" value="{{ $role->type }}"/>
-                        @endif
 
 
                         <!-- Tab Content: General -->
@@ -728,21 +628,22 @@
                             <x-input-error class="mt-2" :messages="$errors->get('language_code')" />
                         </div>
 
+                        @php $translationEditor = new \App\View\Schedules\TranslationEditor($role); @endphp
                         <div class="mb-6 {{ is_demo_mode() ? 'opacity-50 pointer-events-none' : '' }}">
                             <x-toggle name="translation_enabled"
                                 label="{{ __('messages.offer_translation') }}"
                                 help="{{ __('messages.offer_translation_help') }}"
-                                checked="{{ old('translation_enabled', $role->translation_language_code && $role->translation_language_code !== $role->language_code) }}"
+                                checked="{{ $translationEditor->on() }}"
                                 :disabled="is_demo_mode()" />
 
-                            <div id="translation-language-wrapper" class="mt-4 {{ old('translation_enabled', $role->translation_language_code && $role->translation_language_code !== $role->language_code) ? '' : 'hidden' }}">
+                            <div id="translation-language-wrapper" class="mt-4 {{ $translationEditor->on() ? '' : 'hidden' }}">
                                 <x-input-label for="translation_language_code" :value="__('messages.translate_into')" />
                                 {{-- By name, as the reader's language sorts them, and starting on the
                                      schedule's country's language (App\Services\Translation\TranslationTargets), not
                                      on the first code in the list. --}}
                                 @php
-                                    $suggestedTarget = \App\Services\Translation\TranslationTargets::suggest($role);
-                                    $chosenTarget = old('translation_language_code', $suggestedTarget);
+                                    $suggestedTarget = $translationEditor->suggested();
+                                    $chosenTarget = $translationEditor->chosen();
                                 @endphp
                                 <select name="translation_language_code" id="translation_language_code" {{ is_demo_mode() ? 'disabled' : '' }}
                                     data-suggested="{{ $suggestedTarget }}"
@@ -808,19 +709,10 @@
                              schedule offers a second language; hidden, not removed, so the list is
                              still posted and switching translation off and on loses nothing. --}}
                         @php
-                            $glossaryTranslationOn = (bool) old('translation_enabled', $role->translation_language_code && $role->translation_language_code !== $role->language_code);
-                            $glossaryRows = old('glossary_submitted') ? array_values((array) old('glossary', [])) : \App\Services\Translation\TranslationGlossary::entries($role);
-                            // The terms this page shows, so a save removes only those: one added
-                            // from another tab meanwhile stays. Carried through a refused save.
-                            $glossarySeen = old('glossary_seen_submitted') ? array_values((array) old('glossary_seen', [])) : array_column(\App\Services\Translation\TranslationGlossary::entries($role), 'term');
-                            // An empty list starts with one empty row, so the first term is typed
-                            // straight away. Posted empty, it is dropped (TranslationGlossary::save()).
-                            if (! $glossaryRows) {
-                                $glossaryRows = [['term' => '', 'translation' => null]];
-                            }
-                            // The language the second box is in: the one "Translate into" shows.
-                            $glossaryTargetCode = old('translation_language_code', \App\Services\Translation\TranslationTargets::suggest($role));
-                            $glossaryTarget = \App\Services\Translation\TranslationTargets::options()[$glossaryTargetCode] ?? __('messages.translate_into');
+                            $glossaryTranslationOn = $translationEditor->on();
+                            $glossaryRows = $translationEditor->glossaryRows();
+                            $glossarySeen = $translationEditor->glossarySeen();
+                            $glossaryTarget = $translationEditor->targetName();
                         @endphp
                         <x-form-row group="details" tab="glossary" :title="__('messages.translation_glossary')" class="details-tab" :hidden="! $glossaryTranslationOn"
                             :summary="collect($glossaryRows)->pluck('term')->filter()->implode(', ') ?: __('messages.none')" :muted="! collect($glossaryRows)->pluck('term')->filter()->count()" />
@@ -889,7 +781,7 @@
                         <div class="mb-6">
                             <x-input-label for="email" :value="__('messages.email')" />
                             <x-text-input id="email" name="email" type="email" class="mt-1 block w-full"
-                                :value="old('email', $role->exists ? $role->email : $user->email)" required />
+                                :value="old('email', $role->email)" required />
                             <x-input-error class="mt-2" :messages="$errors->get('email')" />
                         </div>
 
@@ -904,8 +796,8 @@
                             <x-phone-input name="phone" id="role_phone" :value="old('phone', $role->phone)" :country="$role->country_code ?? 'us'" />
                             <x-input-error class="mt-2" :messages="$errors->get('phone')" />
 
-                            @if (config('app.hosted') && $role->exists && $role->phone && !$role->phone_verified_at)
-                            <div id="role-phone-verify-section">
+                            @if (config('app.hosted') && $role->phone && !$role->phone_verified_at)
+                            <div id="role-phone-verify-section" data-no-dirty>
                                 <p class="text-sm mt-2 text-gray-800 dark:text-gray-200">
                                     {{ __('messages.your_phone_is_unverified') }}
                                 </p>
@@ -946,10 +838,8 @@
                             {{-- Website and the social links are one strip of icons on the page, and Website is
                                  where an owner looks for them first. The link ends the sentence: x-link ends
                                  with a line break, which put a space before a period after it. --}}
-                            @if ($role->exists)
                             @php [$linksHintBefore, $linksHintAfter] = array_pad(explode('__TAB__', __('messages.contact_links_hint', ['tab' => '__TAB__']), 2), 2, ''); @endphp
                             <p class="event-hint mt-2">{{ $linksHintBefore }}<x-link href="#section-page" data-form-jump="section-page">{{ __('messages.page_content') }}</x-link>{{ $linksHintAfter }}</p>
-                            @endif
                         </div>
 
                         @if ($role->isCurator())
@@ -1030,10 +920,10 @@
                     </div>
                 </div>
 
-                @if ($role->exists && $role->isCurator())
+                @if ($role->isCurator())
                 @php
-                    $sourceRows = old('source_schedules') !== null
-                        ? collect(old('source_schedules'))->map(fn ($subdomain, $i) => [
+                    $sourceRows = old('source_schedules_submitted')
+                        ? collect(old('source_schedules', []))->map(fn ($subdomain, $i) => [
                             'subdomain' => $subdomain,
                             'group_id' => old('source_groups')[$i] ?? '',
                         ])->filter(fn ($row) => filled($row['subdomain']))->values()->all()
@@ -1214,7 +1104,7 @@
 
 
                         <div class="mb-6">
-                            <div class="flex items-center space-x-4">
+                            <div class="flex items-center gap-4">
                                 <x-secondary-button id="view_map_button">{{ __('messages.view_map') }}</x-secondary-button>
                                 @if (config('services.google.backend'))
                                 <x-secondary-button id="validate_button">{{ __('messages.validate_address') }}</x-secondary-button>
@@ -1388,7 +1278,7 @@
                         'compositions' => \App\Services\GuestPages\Aurora::COMPOSITIONS,
                         // The header picture's colours as the server reads them (the CDN will not
                         // let the page's canvas read an upload), so Match header previews true.
-                        'headerColors' => $role->exists ? (\App\Services\GuestPages\Aurora::cachedHeaderColors($role) ?? []) : [],
+                        'headerColors' => \App\Services\GuestPages\Aurora::cachedHeaderColors($role) ?? [],
                     ]);
                 @endphp
                 {{-- The pickers of this tab (the font list, the gradients, the two walls of pictures,
@@ -1440,15 +1330,15 @@
                             'events' => $listAnimationPreviewEvents ?? [],
                             'followWords' => $styleFollowWords,
                             'pageWords' => $stylePageWords,
-                            'guestUrl' => $role->exists ? $role->getGuestUrl() : '',
+                            'guestUrl' => $role->getGuestUrl(),
                             'labels' => $styleLabels,
                         ]) }}"></div>
                     </div>
 
                     <div class="st-main">
 
-                    <!-- Branding: always on the page -->
                     <div id="style-content-branding">
+                            @include('role.partials.page-design')
                             <div class="mb-6">
                                 <x-input-label :value="__('messages.profile_image')" />
                                 <input id="profile_image" name="profile_image" type="file" class="hidden"
@@ -1758,7 +1648,7 @@
                                         help="{{ __('messages.aurora_slow_drift_help') }}" />
                                 </div>
                                 <p class="st-note mt-4">{{ __('messages.aurora_follows_mode') }}</p>
-                                @if ($role->exists && (new \App\View\Schedules\ScheduleLook($role))->customCssStylesPageBackground())
+                                @if ((new \App\View\Schedules\ScheduleLook($role))->customCssStylesPageBackground())
                                 <p class="st-note mt-2">{{ __('messages.aurora_custom_css_note') }}</p>
                                 @endif
                             </div>
@@ -1986,7 +1876,7 @@
                                     'name' => __('messages.list_animation_'.$v),
                                     'desc' => __('messages.list_animation_'.$v.'_desc'),
                                 ]])->all();
-                            $listAnimationGuestUrl = $role->exists ? $role->getGuestUrl() : '';
+                            $listAnimationGuestUrl = $role->getGuestUrl();
                         @endphp
                         <fieldset class="mb-6">
                             <legend class="flex items-center gap-2 font-medium text-sm text-gray-700 dark:text-gray-300">
@@ -2062,7 +1952,7 @@
                                 // a visitor reading the other one keeps the usual cards.
                                 $listWordingTwoLanguages = ($role->language_code ?: 'en') !== ($role->translation_language_code ?: 'en');
                             @endphp
-                            <div class="mt-6 mb-6" id="list-wording" data-preview="{{ $role->exists ? route('event.graphic_list_preview', ['subdomain' => $role->subdomain]) : '' }}" data-caption="{{ (($role->graphic_settings ?? [])['text_template'] ?? '') ?: \App\Services\Graphics\EventTextGenerator::getDefaultTemplate() }}">
+                            <div class="mt-6 mb-6" id="list-wording" data-preview="{{ route('event.graphic_list_preview', ['subdomain' => $role->subdomain]) }}" data-caption="{{ (($role->graphic_settings ?? [])['text_template'] ?? '') ?: \App\Services\Graphics\EventTextGenerator::getDefaultTemplate() }}">
                                 <input type="hidden" name="list_wording_submitted" value="1">
                                 <x-input-label for="list_wording" :value="__('messages.list_wording_label')" />
                                 <select name="list_wording" id="list_wording"
@@ -2074,9 +1964,7 @@
                                 <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ __('messages.list_wording_help') }}</p>
                                 <p class="mt-1 text-sm text-gray-500 dark:text-gray-400" data-list-wording-when="caption" @if ($listWordingMode !== 'caption') hidden @endif>
                                     {{ __('messages.list_wording_caption_help') }}
-                                    @if ($role->exists)
                                     <x-link href="{{ route('event.generate_graphic', ['subdomain' => $role->subdomain]) }}#graphic-pane-caption">{{ __('messages.list_wording_edit_caption') }}</x-link>
-                                    @endif
                                 </p>
                                 <div class="mt-3" data-list-wording-when="custom" @if ($listWordingMode !== 'custom') hidden @endif>
                                     <x-input-label for="list_template" :value="__('messages.list_wording_template')" />
@@ -2235,7 +2123,7 @@
                                 <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
                                     {{ __('messages.custom_css_enterprise_only') }}
                                     @if (config('app.hosted'))
-                                    - <button type="button" x-data x-on:click.prevent="$dispatch('open-modal', 'upgrade-custom-css')"
+                                    - <button type="button" data-action="open-modal" data-modal="upgrade-custom-css"
                                         class="text-[var(--brand-blue)] hover:underline font-medium">{{ __('messages.upgrade_to_pro_plan') }}</button>
                                     @endif
                                 </p>
@@ -2263,7 +2151,6 @@
                 </div>
 
 
-                @if ($role->exists)
                 <button type="button" class="mobile-section-header" data-section="section-page">
                     <span class="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-300">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-5 h-5">
@@ -2296,13 +2183,13 @@
                         <p class="event-group-label">{{ __('messages.social_links') }}</p>
                         <div id="links-tab-social_links" class="links-tab-content">
                             <ul role="list" class="link-list divide-y divide-gray-200 dark:divide-gray-700 border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden"
-                                {!! (!$role->social_links || $role->social_links == '[]') ? 'style="display:none"' : '' !!}>
-                                @if ($role->social_links && $role->social_links != '[]')
+                                {!! (!$linksRole->social_links || $linksRole->social_links == '[]') ? 'style="display:none"' : '' !!}>
+                                @if ($linksRole->social_links && $linksRole->social_links != '[]')
                                 @php
                                     // The live short link for every row, decided once for the whole
                                     // set so the AP cannot disagree with what viewGuest resolves.
-                                    $socialLinkSlugs = $role->shortLinkSlugs();
-                                    $socialClickKeys = $role->socialClickKeys();
+                                    $socialLinkSlugs = $linksRole->shortLinkSlugs();
+                                    $socialClickKeys = $linksRole->socialClickKeys();
                                     // Everything already spoken for, so the numbered placeholder the
                                     // editor offers cannot fail the validation it is checked against.
                                     $socialTakenSlugs = array_merge(
@@ -2312,7 +2199,7 @@
                                     );
                                     $socialHostPrefix = preg_replace('/^https?:\/\//', '', $schedulePathBase);
                                 @endphp
-                                @foreach($role->decodeLinks('social_links') as $link)
+                                @foreach($linksRole->decodeLinks('social_links') as $link)
                                 @php
                                     $linkPlatform = \App\Services\Links\SocialPlatforms::detectPlatform($link->url);
                                     // The address this row answers to right now: what the owner typed,
@@ -2418,7 +2305,7 @@
                                 @endif
                             </ul>
                             <div class="link-empty-state"
-                                {!! ($role->social_links && $role->social_links != '[]') ? 'style="display:none"' : '' !!}>
+                                {!! ($linksRole->social_links && $linksRole->social_links != '[]') ? 'style="display:none"' : '' !!}>
                                 <p class="event-empty">{{ __('messages.no_social_links') }}</p>
                             </div>
                             <button type="button"
@@ -2430,6 +2317,12 @@
                                  rejection has nowhere else to render; the editor reports collisions
                                  inline as the owner types. --}}
                             <x-input-error class="mt-2" :messages="$errors->get('social_links')" />
+                            {{-- The public page draws the website among these icons (its globe), so an
+                                 owner who cleared every link here still saw one and looked for it in
+                                 this list (a curator, 2026-12). Say where it lives. --}}
+                            @if (\App\Services\Links\WebAddresses::safeHref($role->website))
+                            <p class="event-hint mt-2" data-website-with-socials>{{ __('messages.website_shown_with_socials', ['website' => \App\Services\Links\WebAddresses::shown($role->website), 'details' => __('messages.details')]) }}</p>
+                            @endif
                         </div>
                         {{-- The four networks Event Schedule tags people on, one button each for the
                              ones this list has no account on: each opens the Add Link dialog with
@@ -2441,7 +2334,7 @@
                              counts, as it does for the setup guide (Role::askedPlatforms()). --}}
                         @php
                             $socialAskWebsite = \App\Services\Links\SocialPlatforms::askedAccountPlatform(is_string($role->website) ? $role->website : null);
-                            $socialAskHave = collect($role->decodeLinks('social_links'))
+                            $socialAskHave = collect($linksRole->decodeLinks('social_links'))
                                 ->map(fn ($link) => \App\Services\Links\SocialPlatforms::askedAccountPlatform($link->url))
                                 ->push($socialAskWebsite)
                                 ->filter()->flip()->all();
@@ -2476,9 +2369,9 @@
                         <div id="page-tab-videos" class="event-subrow-body page-tab-content" hidden>
                         <div id="links-tab-youtube_videos" class="links-tab-content">
                             <ul role="list" class="link-list divide-y divide-gray-200 dark:divide-gray-700 border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden"
-                                {!! (!$role->youtube_links || $role->youtube_links == '[]') ? 'style="display:none"' : '' !!}>
-                                @if ($role->youtube_links && $role->youtube_links != '[]')
-                                @foreach($role->decodeLinks('youtube_links') as $link)
+                                {!! (!$linksRole->youtube_links || $linksRole->youtube_links == '[]') ? 'style="display:none"' : '' !!}>
+                                @if ($linksRole->youtube_links && $linksRole->youtube_links != '[]')
+                                @foreach($linksRole->decodeLinks('youtube_links') as $link)
                                 <li class="p-4 bg-white dark:bg-gray-800" data-link-url="{{ $link->url }}">
                                     <div class="flex items-start gap-4">
                                         <div class="flex-shrink-0 text-gray-500 dark:text-gray-400 pt-1">
@@ -2503,7 +2396,7 @@
                                 @endif
                             </ul>
                             <div class="link-empty-state"
-                                {!! ($role->youtube_links && $role->youtube_links != '[]') ? 'style="display:none"' : '' !!}>
+                                {!! ($linksRole->youtube_links && $linksRole->youtube_links != '[]') ? 'style="display:none"' : '' !!}>
                                 <p class="event-empty">{{ __('messages.no_youtube_videos') }}</p>
                             </div>
                             <button type="button"
@@ -2544,7 +2437,7 @@
                         {{-- Above the plan branch on purpose: a guest page prints stored sponsors on any
                              plan, so a schedule whose plan lapsed must still be able to hide them, and to
                              show them again. Drawn once there is a sponsor to hide. --}}
-                        @php $storedSponsorCount = count(json_decode($role->sponsor_logos ?? '[]', true) ?: []); @endphp
+                        @php $sponsorsEditor = new \App\View\Schedules\SponsorsEditor($role); $storedSponsorCount = $sponsorsEditor->storedCount(); @endphp
                         @if ($storedSponsorCount)
                             <div class="mb-6">
                                 <x-toggle name="show_sponsors"
@@ -2558,19 +2451,13 @@
                         @if ($role->isPro())
                             <p class="text-xs text-gray-500 dark:text-gray-400 mb-4">{{ __('messages.sponsor_logos_help') }}</p>
 
-                            <input type="hidden" name="existing_sponsors" id="existing_sponsors_input" value="{{ $role->sponsor_logos ?? '[]' }}" />
+                            <input type="hidden" name="existing_sponsors" id="existing_sponsors_input" value="{{ $sponsorsEditor->listJson() }}" />
 
                             @php
-                                $existingSponsors = json_decode($role->sponsor_logos ?? '[]', true) ?: [];
-                                $maxSponsors = config('app.max_sponsors');
-                                $sponsorBackground = old('sponsor_background_color', $role->sponsor_background_color);
-                                if ($sponsorBackground === 'transparent') {
-                                    $sponsorBackgroundMode = 'transparent';
-                                } elseif (preg_match('/^#[0-9a-fA-F]{6}$/', (string) $sponsorBackground)) {
-                                    $sponsorBackgroundMode = 'custom';
-                                } else {
-                                    $sponsorBackgroundMode = 'default';
-                                }
+                                $existingSponsors = $sponsorsEditor->sponsors();
+                                $maxSponsors = $sponsorsEditor->max();
+                                $sponsorBackground = $sponsorsEditor->background();
+                                $sponsorBackgroundMode = $sponsorsEditor->backgroundMode();
                             @endphp
 
                             {{-- The strip's background matters once there is a sponsor to put on it. --}}
@@ -2599,20 +2486,7 @@
                             <p class="event-empty" id="sponsors-empty" @if (count($existingSponsors)) hidden @endif>{{ __('messages.no_sponsors') }}</p>
                             <div id="sponsors-list" class="space-y-3 mb-6">
                                 @foreach ($existingSponsors as $index => $sponsor)
-                                @php
-                                    $logoUrl = '';
-                                    if (!empty($sponsor['logo'])) {
-                                        if (str_starts_with($sponsor['logo'], 'demo_')) {
-                                            $logoUrl = url('/images/demo/' . $sponsor['logo']);
-                                        } elseif (config('app.hosted') && config('filesystems.default') == 'do_spaces') {
-                                            $logoUrl = 'https://eventschedule.nyc3.cdn.digitaloceanspaces.com/' . $sponsor['logo'];
-                                        } elseif (in_array(config('filesystems.default'), ['local', 'public'])) {
-                                            $logoUrl = url('/storage/' . $sponsor['logo']);
-                                        } else {
-                                            $logoUrl = $sponsor['logo'];
-                                        }
-                                    }
-                                @endphp
+                                @php $logoUrl = $sponsorsEditor->logoUrl($sponsor); @endphp
                                 <div class="sponsor-item flex items-center gap-3 p-3 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg" data-sponsor='@json($sponsor)' data-logo-url="{{ $logoUrl }}">
                                     <div class="drag-handle cursor-grab text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 flex-shrink-0">
                                         <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
@@ -2749,10 +2623,10 @@
                         <!-- Tab Content: Venue map -->
                         {{-- A map of the schedule's venues on its guest page (App\Services\Venues\VenueMap). Not for
                              a venue schedule, which is one place, nor on an install with no address search
-                             (services.map.geocoder_url), nor before the schedule exists. Free on every plan.
+                             (services.map.geocoder_url). Free on every plan.
                              The two switches are not columns of the schedule: RoleController::update()
                              hands them to VenueMap::saveSettings(). --}}
-                        @if ($role->exists && \App\Services\Venues\VenueMap::offeredTo($role))
+                        @if (\App\Services\Venues\VenueMap::offeredTo($role))
                         @php
                             $venueMapStored = \App\Services\Venues\VenueMap::enabledFor($role);
                             $venueMapOn = (bool) old('show_venues_map', $venueMapStored);
@@ -2996,7 +2870,6 @@
                         </div>
                     </div>
                 </div>
-                @endif
 
                 <button type="button" class="mobile-section-header" data-section="section-subschedules">
                     <span class="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-300">
@@ -3042,11 +2915,12 @@
                                      A row is a direct child of #group-items (the browser tests and the
                                      script that watches the list for removals both count on that). --}}
                                 @php
-                                    $subscheduleSecondName = $role->language_code !== 'en' || app()->getLocale() !== 'en';
-                                    // What the second field of a row holds: the name in the language the
-                                    // schedule is translated into. It was labelled "English name" whatever
-                                    // that language was.
-                                    $secondNameLabel = __('messages.name').' ('.$role->translationLanguageName().')';
+                                    // Whether a row has a second name, and what it is labelled: the class
+                                    // decides both for the sub-schedules, and the categories, custom fields
+                                    // and custom labels below read the same two.
+                                    $subSchedules = new \App\View\Schedules\SubSchedulesEditor($role);
+                                    $subscheduleSecondName = $subSchedules->secondName;
+                                    $secondNameLabel = $subSchedules->secondNameLabel;
                                 @endphp
                                 <div id="group-items" class="event-list">
                                     @foreach(old('groups', $groups) as $i => $group)
@@ -3099,7 +2973,7 @@
                                     + {{ __('messages.add_subschedule') }}
                                 </button>
                             </div>
-                            <x-input-error class="mt-2" :messages="$errors->get('groups')" />
+                            <x-input-error class="mt-2" :messages="array_merge($errors->get('groups'), $errors->get('groups.*'))" />
                         </div>
 
                         </div>
@@ -3118,9 +2992,9 @@
                         <input type="hidden" name="event_custom_fields_submitted" value="1">
                         <div id="event-custom-fields-container">
                             @php
-                                $eventCustomFields = $role->event_custom_fields ?? [];
-                                $fieldIndex = 0;
-                                $customFieldRegexPresets = \App\Services\CustomFields\CustomFieldUtils::regexPresets();
+                                $customFields = new \App\View\Schedules\CustomFieldsEditor($role, $secondNameLabel, $refusedPost);
+                                $eventCustomFields = $customFields->fields();
+                                $customFieldRegexPresets = $customFields->regexPresets();
                             @endphp
                             @foreach($eventCustomFields as $fieldKey => $field)
                             <div class="mb-4 p-4 border border-gray-200 dark:border-gray-700 rounded-lg event-custom-field-item flex items-start gap-3" data-field-key="{{ $fieldKey }}" data-field-index="{{ $field['index'] ?? '' }}">
@@ -3335,36 +3209,8 @@
                             <input type="hidden" name="event_categories_submitted" value="1">
 
                             @php
-                                $effectiveCategories = (new \App\Services\Schedules\ScheduleCategories($role))->getEventCategories();
-                                $systemDefaults = config('app.event_categories', []);
-                                if (empty($effectiveCategories)) {
-                                    // Pre-fill from system defaults so first save materialises them as editable rows.
-                                    foreach ($systemDefaults as $id => $englishName) {
-                                        $key = str_replace(' & ', '_&_', strtolower($englishName));
-                                        $key = str_replace(' ', '_', $key);
-                                        $effectiveCategories[] = [
-                                            'id' => $id,
-                                            'name' => __("messages.{$key}"),
-                                            'is_custom' => false,
-                                            'color' => null,
-                                        ];
-                                    }
-                                }
-                                usort($effectiveCategories, fn ($a, $b) => strcasecmp($a['name'], $b['name']));
-
-                                // 12 system defaults (alphabetised, with localised names) for the JS Reset handler.
-                                // events_count preserves the in-use confirmation gate after Reset rebuilds the row.
-                                $defaultCategoriesForReset = [];
-                                foreach ($systemDefaults as $id => $englishName) {
-                                    $key = str_replace(' & ', '_&_', strtolower($englishName));
-                                    $key = str_replace(' ', '_', $key);
-                                    $defaultCategoriesForReset[] = [
-                                        'id' => $id,
-                                        'name' => __("messages.{$key}"),
-                                        'events_count' => ($event_category_counts ?? [])[$id] ?? 0,
-                                    ];
-                                }
-                                usort($defaultCategoriesForReset, fn ($a, $b) => strcasecmp($a['name'], $b['name']));
+                                // The rows, the twelve for Reset and their events: CategoriesEditor's.
+                                $categories = new \App\View\Schedules\CategoriesEditor($role, $event_category_counts ?? [], $subscheduleSecondName, $refusedPost);
                             @endphp
 
                             {{-- One line for each, as the sub-schedules are: its name, the name in the second
@@ -3372,12 +3218,12 @@
                                  container and keeps the classes the page script and the browser test find it
                                  by (event-category-item, event-category-name, event-category-id). --}}
                             <div id="event-categories-container" class="event-list sched-list"
-                                 data-next-id="{{ (new \App\Services\Schedules\ScheduleCategories($role))->nextCustomCategoryId() }}"
-                                 data-default-categories="{{ json_encode($defaultCategoriesForReset, JSON_UNESCAPED_UNICODE) }}">
-                                @foreach($effectiveCategories as $i => $cat)
+                                 data-next-id="{{ $categories->nextId() }}"
+                                 data-default-categories="{{ json_encode($categories->forReset(), JSON_UNESCAPED_UNICODE) }}">
+                                @foreach($categories->rows() as $i => $cat)
                                 @php
                                     $isCustom = $cat['id'] >= 100;
-                                    $systemName = $systemDefaults[$cat['id']] ?? null;
+                                    $systemName = $categories->systemName($cat['id']);
                                     $renamed = ! $isCustom && $systemName && $cat['name'] !== $systemName;
                                 @endphp
                                 {{-- Keep data-action="remove-event-category" (not the generic remove-parent-item) so the in-use confirmation dialog still runs via data-events-count. --}}
@@ -3391,7 +3237,7 @@
                                                 value="{{ $cat['name'] }}"
                                                 maxlength="80"
                                                 class="block w-full event-category-name"
-                                                data-events-count="{{ ($event_category_counts ?? [])[$cat['id']] ?? 0 }}"
+                                                data-events-count="{{ $categories->eventsUsing($cat['id']) }}"
                                                 aria-label="{{ __('messages.name') }}" placeholder="{{ __('messages.name') }}"
                                             />
                                             @if ($subscheduleSecondName)
@@ -3440,6 +3286,7 @@
                         <div id="customize-tab-custom-labels" class="event-subrow-body customize-tab-content" hidden>
                         @if ($role->isPro())
                         <input type="hidden" name="custom_labels_submitted" value="1">
+                        @php $customLabels = new \App\View\Schedules\CustomLabelsEditor($role, $secondNameLabel, $refusedPost); @endphp
                         <p class="text-sm text-gray-500 dark:text-gray-400 mb-4">
                             {{ __('messages.custom_labels_help') }}
                             {{ __('messages.custom_labels_example', ['label' => __('messages.buy_tickets')]) }}
@@ -3448,14 +3295,7 @@
                         <div class="flex gap-2 mb-6">
                             <select id="custom-label-select" data-searchable class="flex-1 border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
                                 <option value="">{{ __('messages.select_label_to_customize') }}</option>
-                                @php
-                                    $existingLabelKeys = array_keys($role->custom_labels ?? []);
-                                    $availableLabels = collect(\App\View\Schedules\ScheduleLook::getCustomizableLabels())
-                                        ->filter(fn($v, $k) => !in_array($k, $existingLabelKeys))
-                                        ->mapWithKeys(fn($v, $k) => [$k => $k === 'lineup' ? \App\Services\Schedules\ScheduleTypeLabel::lineup() : __('messages.' . $k)])
-                                        ->sort(SORT_LOCALE_STRING);
-                                @endphp
-                                @foreach($availableLabels as $labelKey => $labelTranslated)
+                                @foreach($customLabels->available() as $labelKey => $labelTranslated)
                                     <option value="{{ $labelKey }}">{{ $labelTranslated }}</option>
                                 @endforeach
                             </select>
@@ -3468,22 +3308,19 @@
                              span of a row is the word's own name: the page script sorts and restores
                              options by it. --}}
                         <div id="custom-labels-list" class="event-list sched-list">
-                            {{-- A word's name as the add list above names it: "lineup" is ScheduleTypeLabel's, so an
-                                 operator's own word for the performers is kept here too. --}}
-                            @php
-                                $labelName = fn ($k) => $k === 'lineup' ? \App\Services\Schedules\ScheduleTypeLabel::lineup() : __('messages.' . $k);
-                            @endphp
-                            @foreach(collect($role->custom_labels ?? [])->sortBy(fn($v, $k) => $labelName($k), SORT_LOCALE_STRING) as $labelKey => $labelData)
+                            {{-- A word's name as the add list above names it (CustomLabelsEditor::name()). --}}
+                            @php $labelName = fn ($k) => $customLabels->name($k); @endphp
+                            @foreach($customLabels->stored() as $labelKey => $labelData)
                             <div class="event-list-row custom-label-item" data-list-row data-label-key="{{ $labelKey }}">
                                 <span class="sched-label-name" data-row-name>{{ $labelName($labelKey) }}</span>
-                                <div class="sched-label-fields {{ $role->language_code !== 'en' ? 'has-second' : '' }}">
+                                <div class="sched-label-fields {{ $customLabels->secondField() ? 'has-second' : '' }}">
                                     <x-text-input type="text" name="custom_labels[{{ $labelKey }}][value]"
                                         value="{{ $labelData['value'] ?? '' }}"
                                         class="block w-full"
                                         aria-label="{{ $labelName($labelKey) }}"
                                         placeholder="{{ $labelName($labelKey) }}"
                                         maxlength="200" />
-                                    @if($role->language_code !== 'en')
+                                    @if($customLabels->secondField())
                                     <x-text-input type="text" name="custom_labels[{{ $labelKey }}][value_en]"
                                         value="{{ $labelData['value_en'] ?? '' }}"
                                         class="block w-full"
@@ -3491,6 +3328,9 @@
                                         :placeholder="__('messages.auto_translated_placeholder')"
                                         maxlength="200" />
                                     @endif
+                                    {{-- A refusal of this word, under both its fields: FormKit.routeErrors()
+                                         opens Customize and this row for it. --}}
+                                    <x-input-error class="sched-label-error" :messages="array_merge($errors->get('custom_labels.'.$labelKey.'.value'), $errors->get('custom_labels.'.$labelKey.'.value_en'))" />
                                 </div>
                                 <button type="button" data-action="remove-custom-label" class="event-icon-btn is-remove" title="{{ __('messages.remove') }}" aria-label="{{ __('messages.remove') }}">
                                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-5 h-5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
@@ -3498,6 +3338,7 @@
                             </div>
                             @endforeach
                         </div>
+                        <x-input-error class="mt-2" :messages="$errors->get('custom_labels')" />
                         @else
                         <x-upgrade-prompt tier="pro" :learnMoreUrl="marketing_url('/features/custom-labels')" :subdomain="$role->subdomain">
                             <x-slot:icon>
@@ -3559,7 +3400,7 @@
                             <x-input-error class="mt-2" :messages="$errors->get('accept_requests')" />
                             {{-- What a visitor gets, as last saved: the router skips its editor redirect
                                  for ?preview=1 (RoleGuestController::request()). --}}
-                            @if ($role->exists && $role->accept_requests)
+                            @if ($role->accept_requests)
                             <p class="mt-2 text-sm">
                                 <x-link href="{{ route('role.request', ['subdomain' => $role->subdomain, 'preview' => 1]) }}" target="_blank">{{ __('messages.preview_request_form') }}</x-link>
                             </p>
@@ -3569,7 +3410,7 @@
                         <div class="mb-6" id="require_account_section">
                             <x-toggle name="require_account"
                                 label="{{ __('messages.require_account') }}"
-                                checked="{{ old('require_account', $role->exists ? $role->require_account : ($role->require_account ?? $role->isCurator())) }}"
+                                checked="{{ old('require_account', $role->require_account) }}"
                                 help="{{ __('messages.require_account_help') }}" />
                             <x-input-error class="mt-2" :messages="$errors->get('require_account')" />
                         </div>
@@ -3607,35 +3448,19 @@
                         </div>
                         @endif
                         {{-- Booking form options, saved by ScheduleFormFields::applyBookingFormConfig(). Rendered for
-                             every type, since a talent always uses the booking form; the script at the top of
-                             the page shows it only while the booking form is the one guests get. --}}
-                        @php
-                            $bookingFormOptions = (new \App\Services\Schedules\BookingForm($role))->bookingFormConfig();
-                            $bookingFieldLabels = [
-                                'event_name' => __('messages.event_name'),
-                                'date_time' => __('messages.date_and_time'),
-                                'description' => __('messages.description'),
-                                'location' => __('messages.location'),
-                            ];
-                            // A venue is its own location, so that requirement never applies there.
-                            if ($role->isVenue()) {
-                                unset($bookingFieldLabels['location']);
-                            }
-                            // `phone` is requirable but deliberately absent from this list: every row
-                            // here is a field that is always on the form, so the checkbox answers one
-                            // question. Phone answers two (ask at all, then require), so it gets its
-                            // own nested block below instead.
-                        @endphp
+                             every type, since a talent always uses the booking form; role-edit/requests.js
+                             shows it only while the booking form is the one guests get. --}}
+                        @php $requestsEditor = new \App\View\Schedules\RequestsEditor($role); @endphp
                         <div class="mb-6" id="booking_form_section" data-always-booking="{{ $role->isTalent() ? '1' : '0' }}">
                             <input type="hidden" name="booking_form_submitted" value="1">
                             <x-input-label :value="__('messages.booking_form_required_fields')" />
                             <p class="text-xs text-gray-500 dark:text-gray-400 mt-1 mb-3">{{ __('messages.booking_form_required_fields_help') }}</p>
                             <div class="space-y-2 mb-6">
-                                @foreach ($bookingFieldLabels as $bookingFieldKey => $bookingFieldLabel)
+                                @foreach ($requestsEditor->bookingFields() as $bookingFieldKey => $bookingFieldLabel)
                                 <label class="flex items-center cursor-pointer">
                                     <input type="hidden" name="booking_required_fields[{{ $bookingFieldKey }}]" value="0">
                                     <input type="checkbox" id="booking_required_{{ $bookingFieldKey }}" name="booking_required_fields[{{ $bookingFieldKey }}]" value="1"
-                                        {{ old('booking_required_fields.'.$bookingFieldKey, $bookingFormOptions['required_fields'][$bookingFieldKey]) ? 'checked' : '' }}
+                                        {{ old('booking_required_fields.'.$bookingFieldKey, $requestsEditor->bookingOptions()['required_fields'][$bookingFieldKey]) ? 'checked' : '' }}
                                         class="rounded border-gray-300 dark:border-gray-700 text-[var(--brand-blue)] shadow-sm focus:ring-[var(--brand-blue)] dark:bg-gray-900" />
                                     <span class="ms-2 text-sm text-gray-700 dark:text-gray-300">{{ $bookingFieldLabel }}</span>
                                 </label>
@@ -3643,7 +3468,7 @@
                             </div>
                             <x-toggle name="booking_allow_online"
                                 label="{{ __('messages.booking_allow_online') }}"
-                                checked="{{ old('booking_allow_online', $bookingFormOptions['allow_online']) }}"
+                                checked="{{ old('booking_allow_online', $requestsEditor->bookingOptions()['allow_online']) }}"
                                 help="{{ __('messages.booking_allow_online_help') }}" />
 
                             {{-- The phone field, in the same shape as the appointment editor's
@@ -3652,17 +3477,17 @@
                             <div class="mt-6">
                                 <x-toggle name="booking_ask_phone"
                                     label="{{ __('messages.ask_for_phone_number') }}"
-                                    checked="{{ old('booking_ask_phone', $bookingFormOptions['ask_phone']) }}"
+                                    checked="{{ old('booking_ask_phone', $requestsEditor->bookingOptions()['ask_phone']) }}"
                                     help="{{ __('messages.booking_ask_phone_help') }}" />
                                 {{-- Nested: "required" only means anything while the field is asked
                                      for at all, and BookingForm::bookingFormRequires() normalises the
                                      stored value the same way. Hiding the row does not lose it: a
                                      hidden checked box still posts, and applyBookingFormConfig()
                                      only falls back to the stored value on an ABSENT key. --}}
-                                <div id="booking-require-phone-row" class="ms-14 mt-2 {{ old('booking_ask_phone', $bookingFormOptions['ask_phone']) ? '' : 'hidden' }}">
+                                <div id="booking-require-phone-row" class="ms-14 mt-2 {{ old('booking_ask_phone', $requestsEditor->bookingOptions()['ask_phone']) ? '' : 'hidden' }}">
                                     <x-toggle name="booking_required_fields[phone]" id="booking_required_phone"
                                         label="{{ __('messages.field_required') }}"
-                                        checked="{{ old('booking_required_fields.phone', $bookingFormOptions['required_fields']['phone']) }}" />
+                                        checked="{{ old('booking_required_fields.phone', $requestsEditor->bookingOptions()['required_fields']['phone']) }}" />
                                 </div>
                             </div>
                         </div>
@@ -3670,7 +3495,7 @@
                         <div class="mb-6" id="require_approval_section">
                             <x-toggle name="require_approval"
                                 label="{{ __('messages.require_approval') }}"
-                                checked="{{ old('require_approval', $role->exists ? $role->require_approval : true) }}"
+                                checked="{{ old('require_approval', $role->require_approval) }}"
                                 help="{{ __('messages.require_approval_help') }}" />
                             <x-input-error class="mt-2" :messages="$errors->get('require_approval')" />
                         </div>
@@ -3686,7 +3511,7 @@
                             <x-input-label :value="__('messages.approved_schedules')" />
                             <p class="text-xs text-gray-500 dark:text-gray-400 mt-1 mb-3">{{ __('messages.approved_schedules_help') }}</p>
                             <div id="approved-subdomains-items">
-                                @foreach(old('approved_subdomains', $role->approved_subdomains ?? []) as $i => $subdomain)
+                                @foreach(old('approved_subdomains', old('approved_subdomains_submitted') ? [] : ($role->approved_subdomains ?? [])) as $i => $subdomain)
                                     <div class="mb-2 relative">
                                         <div class="flex items-center">
                                             <input type="text" data-subdomain-search value="{{ isset($approvedSubdomainNames[$subdomain]) ? $approvedSubdomainNames[$subdomain] . ' (' . $subdomain . ')' : $subdomain }}" placeholder="{{ __('messages.search_schedules_autocomplete') }}" class="mt-1 block w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm bg-gray-50 dark:bg-gray-800" readonly autocomplete="off" />
@@ -3794,7 +3619,7 @@
                         <x-form-row group="engagement" tab="feedback" :title="__('messages.feedback')" :locked="$role->isPro() ? null : 'pro'" class="engagement-tab" />
                         <div id="engagement-tab-feedback" class="event-subrow-body engagement-tab-content" hidden>
 
-                        @php $emailDisabled = config('app.hosted') && ! $role->hasEmailSettings(); @endphp
+                        @php $feedbackEditor = new \App\View\Schedules\FeedbackEditor($role); @endphp
 
                         @if (! $role->isPro())
                             <div class="mb-6 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 rounded-lg p-3">
@@ -3807,7 +3632,7 @@
                             </div>
                         @endif
 
-                        @if ($emailDisabled)
+                        @if ($feedbackEditor->needsEmailSettings())
                             <div class="mb-6 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 rounded-lg p-3">
                                 <p class="text-sm text-amber-800 dark:text-amber-200 flex items-start gap-2">
                                     <svg class="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -3821,19 +3646,17 @@
                             </div>
                         @endif
 
-                        @php $feedbackDisabled = $emailDisabled || ! $role->isPro(); @endphp
-
                         <div class="mb-6">
                             <x-toggle name="feedback_enabled"
                                 label="{{ __('messages.feedback_enabled') }}"
                                 checked="{{ old('feedback_enabled', $role->feedback_enabled) }}"
                                 help="{{ __('messages.feedback_enabled_help') }}"
-                                :disabled="$feedbackDisabled" />
+                                :disabled="$feedbackEditor->disabled()" />
                         </div>
 
-                        <div class="mb-6" id="feedback-delay-wrapper" style="{{ $role->feedback_enabled && ! $feedbackDisabled ? '' : 'display: none;' }}">
+                        <div class="mb-6" id="feedback-delay-wrapper" style="{{ $feedbackEditor->shown() ? '' : 'display: none;' }}">
                             <x-input-label for="feedback_delay_hours" value="{{ __('messages.feedback_delay') }}" />
-                            <select id="feedback_delay_hours" name="feedback_delay_hours" class="mt-1 block w-full rounded-lg border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 shadow-sm focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)]" {{ $feedbackDisabled ? 'disabled' : '' }}>
+                            <select id="feedback_delay_hours" name="feedback_delay_hours" class="mt-1 block w-full rounded-lg border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 shadow-sm focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)]" {{ $feedbackEditor->disabled() ? 'disabled' : '' }}>
                                 @foreach ([1, 2, 6, 12, 24, 48] as $hours)
                                 <option value="{{ $hours }}" {{ old('feedback_delay_hours', $role->feedback_delay_hours ?? 24) == $hours ? 'selected' : '' }}>
                                     {{ $hours }} {{ __('messages.feedback_hours') }}
@@ -3843,15 +3666,15 @@
                             <p id="feedback-delay-hint" class="mt-2 text-sm text-gray-500 dark:text-gray-400"></p>
                         </div>
 
-                        <div class="mb-6" id="feedback-public-wrapper" style="{{ $role->feedback_enabled && ! $feedbackDisabled ? '' : 'display: none;' }}">
+                        <div class="mb-6" id="feedback-public-wrapper" style="{{ $feedbackEditor->shown() ? '' : 'display: none;' }}">
                             <x-toggle name="feedback_public"
                                 label="{{ __('messages.feedback_public') }}"
                                 checked="{{ old('feedback_public', $role->feedback_public) }}"
                                 help="{{ __('messages.feedback_public_help') }}"
-                                :disabled="$feedbackDisabled" />
+                                :disabled="$feedbackEditor->disabled()" />
                         </div>
 
-                        <div class="mb-6" id="feedback-test-wrapper" style="{{ $role->feedback_enabled && ! $feedbackDisabled ? '' : 'display: none;' }}">
+                        <div class="mb-6" id="feedback-test-wrapper" style="{{ $feedbackEditor->shown() ? '' : 'display: none;' }}">
                             <button type="button" id="send-test-feedback-btn" class="inline-flex items-center px-3 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 shadow-sm transition-all duration-200">
                                 <svg class="w-4 h-4 me-2 text-gray-400 dark:text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
@@ -3895,7 +3718,6 @@
                 </div>
 
 
-                @if ($role->exists)
                 <button type="button" class="mobile-section-header" data-section="section-tickets">
                     <span class="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-300">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-5 h-5">
@@ -3924,7 +3746,6 @@
                         <p class="form-kit-lead mb-6">{{ __('messages.tickets_tab_lead') }}</p>
 
                         <div class="event-subrows">
-                        @if ($role->exists)
                         {{-- Ticket presets (issue #130): the ticket setups an event's Tickets tab starts from,
                              one the default for new events, and the owner's switch that has the rest of
                              the team pick one instead of typing prices. The list is a Vue island mounted
@@ -3933,7 +3754,7 @@
                              every value reaches it through the JSON blob, never as markup. A schedule not
                              yet saved has no events to start, so the row waits for one. --}}
                         @php
-                            $presetEditor = \App\Services\Ticketing\TicketPresets::scheduleEditorState($role, auth()->user());
+                            $presetEditor = (new \App\View\Schedules\TicketPresetsEditor($role, auth()->user(), $refusedPost))->state();
                             $presetEditorJson = json_encode($presetEditor, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
                             $presetTeamOn = \App\Services\Ticketing\TicketPresets::teamUsesPresets($role);
                             $presetSummary = collect($presetEditor['presets'])->map(fn ($p) => ($p['name'] !== '' ? $p['name'] : ($p['label'] ?? '')).(! empty($p['is_default']) ? ' ('.__('messages.ticket_preset_default').')' : ''))->implode(', ');
@@ -3972,7 +3793,6 @@
                             @endif
                         </div>
                         <!-- End Tab Content: Ticket presets -->
-                        @endif
 
                         <!-- Tab Content: Gift cards -->
                         <x-form-row group="tickets" tab="gift-cards" :title="__('messages.tickets_row_gift_cards')" class="tickets-tab" :locked="$role->isPro() ? null : 'pro'" />
@@ -4014,7 +3834,7 @@
                             {{-- Says the list was on the page, so taking off the last amount is saved. --}}
                             <input type="hidden" name="gift_card_amounts_submitted" value="1">
                             <div id="gift-card-amounts-items" class="space-y-2">
-                                @foreach (old('gift_card_amounts', $role->gift_card_amounts ?? []) as $amount)
+                                @foreach (old('gift_card_amounts', old('gift_card_amounts_submitted') ? [] : ($role->gift_card_amounts ?? [])) as $amount)
                                 <div class="flex items-center gap-2" data-gift-card-amount-row>
                                     <input type="number" name="gift_card_amounts[]" value="{{ $amount }}" min="0.01" step="0.01"
                                         class="block w-40 border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
@@ -4190,7 +4010,6 @@
                         </div>
                     </div>
                 </div>
-                @endif
 
                 <button type="button" class="mobile-section-header" data-section="section-settings">
                     <span class="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-300">
@@ -4231,7 +4050,6 @@
                         <!-- Tab Content: General -->
                         <div id="settings-tab-general" class="settings-tab-content">
 
-                        @if ($role->exists)
                         <div class="mb-6" id="url-display">
                             <x-input-label :value="__('messages.schedule_url')" />
                             <p class="text-sm text-gray-500 flex items-center gap-2 mt-1">
@@ -4274,7 +4092,8 @@
                              the block as a template. syncDomainEditor() shows each part for the mode, the
                              domain typed and the main address chosen ([data-domain-part]). --}}
                         @php
-                            $domainMode = old('custom_domain_mode', $role->custom_domain_mode) ?: 'subdomain';
+                            $addressEditor = new \App\View\Schedules\AddressEditor($role);
+                            $domainMode = $addressEditor->mode();
                         @endphp
                         <div class="hidden" id="subdomain-edit">
                             <input type="hidden" name="custom_domain_mode" id="custom_domain_mode" value="{{ $domainMode === 'subdomain' ? '' : $domainMode }}">
@@ -4394,7 +4213,7 @@
                                              link the app hands out name (ScheduleUrls::mainAddressIsCustomDomain()).
                                              Both keep serving the pages. --}}
                                         @php
-                                            $mainAddress = old('custom_domain_main_address', \App\Models\CustomDomainSetting::mainAddressOf($role));
+                                            $mainAddress = $addressEditor->mainAddress();
                                         @endphp
                                         <fieldset class="mt-5">
                                             <input type="hidden" name="custom_domain_main_address_submitted" value="1">
@@ -4446,7 +4265,6 @@
                                 {{ __('messages.cancel') }}
                             </x-secondary-button>
                         </div>
-                        @endif
                         @endif
 
 
@@ -4506,32 +4324,24 @@
 
                             <div class="mb-6">
                                 <x-input-label for="default_category_id" :value="__('messages.default_category')" />
-                                @php
-                                    $effectiveDefaultCategories = get_translated_categories($role);
-                                    $savedDefaultId = old('default_category_id', $role->default_category_id);
-                                    $defaultIsOrphaned = $savedDefaultId && ! isset($effectiveDefaultCategories[$savedDefaultId]);
-                                @endphp
+                                @php $defaultCategoryEditor = new \App\View\Schedules\DefaultCategoryEditor($role); @endphp
                                 <select name="default_category_id" id="default_category_id"
                                     class="mt-1 block w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-[var(--brand-blue)] focus:ring-[var(--brand-blue)] rounded-lg shadow-sm">
                                     <option value="">{{ __('messages.none') }}</option>
-                                    @foreach($effectiveDefaultCategories as $id => $label)
-                                        <option value="{{ $id }}" {{ $savedDefaultId == $id ? 'selected' : '' }}>{{ $label }}</option>
+                                    @foreach($defaultCategoryEditor->choices() as $id => $label)
+                                        <option value="{{ $id }}" {{ $defaultCategoryEditor->chosen() == $id ? 'selected' : '' }}>{{ $label }}</option>
                                     @endforeach
-                                    @if($defaultIsOrphaned)
-                                        @php
-                                            $orphanName = (new \App\Services\Schedules\ScheduleCategories($role))->getCategoryName((int) $savedDefaultId) ?? '';
-                                        @endphp
-                                        <option value="{{ $savedDefaultId }}" selected disabled>{{ $orphanName }} ({{ __('messages.removed') }})</option>
+                                    @if($defaultCategoryEditor->removedName() !== null)
+                                        <option value="{{ $defaultCategoryEditor->chosen() }}" selected disabled>{{ $defaultCategoryEditor->removedName() }} ({{ __('messages.removed') }})</option>
                                     @endif
                                 </select>
-                                @if($defaultIsOrphaned)
+                                @if($defaultCategoryEditor->removedName() !== null)
                                 <div class="mt-2 flex items-start gap-2 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 rounded-lg p-3">
                                     <svg class="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01M5.07 19h13.86c1.54 0 2.5-1.67 1.73-3L13.73 4a2 2 0 00-3.46 0L3.34 16c-.77 1.33.19 3 1.73 3z"/></svg>
                                     <p class="text-sm text-amber-800 dark:text-amber-200">{{ __('messages.default_category_disabled_warning') }}</p>
                                 </div>
                                 @endif
                                 <div class="mt-4 flex items-start justify-end">
-                                    @if ($role->exists && $role->subdomain)
                                     <div class="flex items-center gap-2">
                                         <span id="update-all-categories-result" style="display: none;" class="text-sm text-green-600 dark:text-green-400"></span>
                                         <button type="button" id="update-all-categories-btn" style="display: none;"
@@ -4539,7 +4349,6 @@
                                             {{ __('messages.update_all_events_category') }}
                                         </button>
                                     </div>
-                                    @endif
                                 </div>
                                 <x-input-error class="mt-2" :messages="$errors->get('default_category_id')" />
                             </div>
@@ -4737,7 +4546,7 @@
                         {{-- Defaults ON. What a feed needs somebody for (FeedNotifier): drafts
                              waiting, a decision, a feed that stopped being read. Shown where the
                              schedule can have feeds. --}}
-                        @if ($role->exists && \App\Models\EventFeed::allowedFor($role))
+                        @if (\App\Models\EventFeed::allowedFor($role))
                         <div class="mb-6">
                             <x-toggle name="notification_feed"
                                 label="{{ __('messages.notify_feed') }}"
@@ -4750,7 +4559,7 @@
                              week with something to report (app:send-owner-digests). The owner is
                              the only one who receives it. Not on the create form: store() reads no
                              notification settings, so unticking it there would be ignored. --}}
-                        @if ($role->exists && $role->user_id === auth()->id())
+                        @if ($role->user_id === auth()->id())
                         <div class="mb-6">
                             <x-toggle name="notification_weekly_digest"
                                 label="{{ __('messages.notify_weekly_digest') }}"
@@ -4775,7 +4584,6 @@
                             </p>
                         </div>
 
-                        @if ($role->exists)
                         {{-- The shared notification address (issue #124): one for the whole schedule,
                              unlike every toggle above, which is the signed-in person's own. A copy,
                              never a redirect, and nothing reaches it until it is confirmed from the
@@ -4888,7 +4696,6 @@
                                 </div>
                             </div>
                         </div>
-                        @endif
 
                         </div>
                         <!-- End Tab Content: Notifications -->
@@ -5092,14 +4899,12 @@
                                 </div>
                             </div>
 
-                            @if ($role->exists && $role->subdomain)
                             <div class="mb-6">
                                 <x-secondary-button type="button" id="send-test-email-btn">
                                     {{ __('messages.send_test_email') }}
                                 </x-secondary-button>
                                 <div id="test-email-result" class="mt-2 hidden"></div>
                             </div>
-                            @endif
 
                             </div>
                         </div>
@@ -5616,7 +5421,7 @@
                             <div id="import-urls-list">
                                 <div id="import-url-items">
                                     @php $urls = $role->import_config['urls'] ?? []; @endphp
-                                    @foreach(old('import_urls', $urls) as $i => $url)
+                                    @foreach(old('import_urls', old('import_lists_submitted') ? [] : $urls) as $i => $url)
                                         <div class="mb-4 p-4 border border-gray-200 dark:border-gray-700 rounded-lg">
                                             <div class="mb-4">
                                                 <x-input-label for="import_url_{{ $i }}" :value="__('messages.url')" />
@@ -5642,7 +5447,7 @@
                             <div id="import-cities-list">
                                 <div id="import-city-items">
                                     @php $cities = $role->import_config['cities'] ?? []; @endphp
-                                    @foreach(old('import_cities', $cities) as $i => $city)
+                                    @foreach(old('import_cities', old('import_lists_submitted') ? [] : $cities) as $i => $city)
                                         <div class="mb-4 p-4 border border-gray-200 dark:border-gray-700 rounded-lg">
                                             <div class="mb-4">
                                                 <x-input-label for="import_city_{{ $i }}" :value="__('messages.city')" />
@@ -5663,13 +5468,11 @@
                             <x-input-error class="mt-2" :messages="$errors->get('import_cities')" />
                         </div>
 
-                        @if ($role->exists)
                         <div class="mb-6">
                             <x-secondary-button id="test-import-btn" type="button">
                                 {{ __('messages.test_import') }}
                             </x-secondary-button>
                         </div>
-                        @endif
                         </div>
                         <!-- End Tab Content: Auto import -->
                         @endif
@@ -5678,7 +5481,6 @@
                              only shows once it has a feed. Nothing here is saved with the form,
                              so the row holds links and no fields, and its line is written here
                              (the page reloads on save). The names are somebody's own text. --}}
-                        @if ($role->exists && $role->subdomain)
                         @php
                             $feedNames = \App\Models\EventFeed::namesFor($role);
                             $feedsAllowed = \App\Models\EventFeed::allowedFor($role);
@@ -5701,7 +5503,6 @@
                                 @endif
                             </div>
                         </div>
-                        @endif
 
                         <!-- Tab Content: Advanced -->
                         <x-form-row group="integration" tab="advanced" :title="__('messages.integration_row_feeds')" class="integration-tab" />
@@ -5725,7 +5526,6 @@
                                 {{ __('messages.feeds_description') }}
                             </p>
 
-                            @if ($role->exists && $role->subdomain)
                             <div class="space-y-6">
                                 <!-- iCal Feed -->
                                 <div>
@@ -5757,9 +5557,6 @@
                                     </div>
                                 </div>
                             </div>
-                            @else
-                            <p class="text-sm text-gray-500 dark:text-gray-400 italic">{{ __('messages.save_schedule_first_for_feeds') }}</p>
-                            @endif
                         </div>
                         </div>
 
@@ -5780,21 +5577,16 @@
 @include('partials.form-save-bar-script', ['tabs' => $shellTabs])
 <script src="{{ asset('js/sortable.min.js') }}" {!! nonce_attr() !!}></script>
 
-@if ($role->exists && $galleryMode !== 'locked')
+@if ($galleryEditor->on())
 {{-- The Gallery section's editor. This form is not a Vue app, so the editor is an island of its
      own inside the form (#gallery-editor-app), which is how its hidden gallery_images field is
      posted with everything else. --}}
 <script {!! nonce_attr() !!}>window.Vue || document.write('<script src="{{ asset('js/vue.global.prod.js') }}" {!! nonce_attr() !!}><\/script>')</script>
 @include('partials.gallery-editor')
-@php $galleryUploadUrl = route('gallery.upload', ['subdomain' => $role->subdomain]); @endphp
 @endif
 
-@php $customFieldRegexPresetsJs = \App\Services\CustomFields\CustomFieldUtils::regexPresets(); @endphp
         @php
             $scriptValue = fn ($value) => is_scalar($value) ? (string) $value : '';
-            $scriptBackground = $scriptValue(old('background', $role->background));
-            $scriptBackgroundColors = $scriptValue(old('background_colors', $role->background_colors));
-            $scriptFontFamily = $scriptValue(old('font_family', $role->font_family));
             $scriptLanguageCode = $scriptValue(old('language_code', $role->language_code));
         @endphp
 {{-- The one data island of the form's script (resources/js/pages/role-edit.js, which the layout
@@ -5806,267 +5598,37 @@ window.RoleEditConfig = {
     // The AI style and AI details modals' callbacks: the page prints both modals under this test.
     ai: @json((config('services.google.gemini_key') || config('services.openai.api_key')) && !is_demo_mode() && $role->isEnterprise()),
     // The tail: the moved-address map, the gallery editor's island and the main script.
-    t: {
-        image_size_warning_u: @json(__('messages.image_size_warning'), JSON_UNESCAPED_UNICODE),
-        image_not_square_u: @json(__('messages.image_not_square'), JSON_UNESCAPED_UNICODE),
-        background_too_narrow_u: @json(__('messages.background_too_narrow'), JSON_UNESCAPED_UNICODE),
-        background_portrait_u: @json(__('messages.background_portrait'), JSON_UNESCAPED_UNICODE),
-        searching_u: @json(__('messages.searching'), JSON_UNESCAPED_UNICODE),
-        address_not_found_u: @json(__('messages.address_not_found'), JSON_UNESCAPED_UNICODE),
-        an_error_occurred_u: @json(__('messages.an_error_occurred'), JSON_UNESCAPED_UNICODE),
-        please_enter_address_u: @json(__('messages.please_enter_address'), JSON_UNESCAPED_UNICODE),
-        translation_disable_warning_u: @json(__('messages.translation_disable_warning'), JSON_UNESCAPED_UNICODE),
-        glossary_says_retranslate_u: @json(__('messages.glossary_says_retranslate'), JSON_UNESCAPED_UNICODE),
-        please_select: @json(__('messages.please_select')),
-        an_error_occurred: @json(__('messages.an_error_occurred')),
-        confirm_merge_venue: @json(__('messages.confirm_merge_venue')),
-        merge_overlap_warning: @json(__('messages.merge_overlap_warning')),
-        copied: @json(__('messages.copied')),
-        push_enabled_device_u: @json(__('messages.push_enabled_device'), JSON_UNESCAPED_UNICODE),
-        push_not_enabled_u: @json(__('messages.push_not_enabled'), JSON_UNESCAPED_UNICODE),
-        push_blocked_u: @json(__('messages.push_blocked'), JSON_UNESCAPED_UNICODE),
-        push_enable_device_u: @json(__('messages.push_enable_device'), JSON_UNESCAPED_UNICODE),
-        push_test_sent_u: @json(__('messages.push_test_sent'), JSON_UNESCAPED_UNICODE),
-        push_test_failed_u: @json(__('messages.push_test_failed'), JSON_UNESCAPED_UNICODE),
-        sync_error: @json(__('messages.sync_error')),
-        gallery_unsaved_schedule: @json(__('messages.gallery_unsaved_schedule')),
-        gallery_finishing: @json(__('messages.gallery_finishing')),
-        clear: @json(__('messages.clear')),
-        color: @json(__('messages.color')),
-        please_enter_urls_or_cities_u: @json(__('messages.please_enter_urls_or_cities'), JSON_UNESCAPED_UNICODE),
-        testing_u: @json(__('messages.testing'), JSON_UNESCAPED_UNICODE),
-        import_test_error: @json(__("messages.import_test_error")),
-        save_role_first_to_test_import_u: @json(__('messages.save_role_first_to_test_import'), JSON_UNESCAPED_UNICODE),
-        google_force_resync_save_first_u: @json(__('messages.google_force_resync_save_first'), JSON_UNESCAPED_UNICODE),
-        google_force_resync_confirm_u: @json(__('messages.google_force_resync_confirm'), JSON_UNESCAPED_UNICODE),
-        syncing_u: @json(__('messages.syncing'), JSON_UNESCAPED_UNICODE),
-        sync_error_u: @json(__('messages.sync_error'), JSON_UNESCAPED_UNICODE),
-        select_a_calendar_u: @json(__('messages.select_a_calendar'), JSON_UNESCAPED_UNICODE),
-        main_calendar_suffix_u: @json(__('messages.main_calendar_suffix'), JSON_UNESCAPED_UNICODE),
-        no_calendars_available_u: @json(__('messages.no_calendars_available'), JSON_UNESCAPED_UNICODE),
-        error_loading_calendars_u: @json(__('messages.error_loading_calendars'), JSON_UNESCAPED_UNICODE),
-        google_calendar_not_connected_u: @json(__('messages.google_calendar_not_connected'), JSON_UNESCAPED_UNICODE),
-        access_denied_calendar_u: @json(__('messages.access_denied_calendar'), JSON_UNESCAPED_UNICODE),
-        microsoft_calendar_not_connected_u: @json(__('messages.microsoft_calendar_not_connected'), JSON_UNESCAPED_UNICODE),
-        access_denied_microsoft_calendar_u: @json(__('messages.access_denied_microsoft_calendar'), JSON_UNESCAPED_UNICODE),
-        please_enter_from_address_u: @json(__('messages.please_enter_from_address'), JSON_UNESCAPED_UNICODE),
-        invalid_email_address_u: @json(__('messages.invalid_email_address'), JSON_UNESCAPED_UNICODE),
-        sending_u: @json(__('messages.sending'), JSON_UNESCAPED_UNICODE),
-        send_test_email_u: @json(__('messages.send_test_email'), JSON_UNESCAPED_UNICODE),
-        test_email_sent_u: @json(__('messages.test_email_sent'), JSON_UNESCAPED_UNICODE),
-        failed_to_send_test_email_u: @json(__('messages.failed_to_send_test_email'), JSON_UNESCAPED_UNICODE),
-        test_email_failed: @json(__('messages.test_email_failed')),
-        fill_all_fields_u: @json(__('messages.fill_all_fields'), JSON_UNESCAPED_UNICODE),
-        caldav_https_required_u: @json(__('messages.caldav_https_required'), JSON_UNESCAPED_UNICODE),
-        test_connection_u: @json(__('messages.test_connection'), JSON_UNESCAPED_UNICODE),
-        connection_successful_u: @json(__('messages.connection_successful'), JSON_UNESCAPED_UNICODE),
-        connection_failed_u: @json(__('messages.connection_failed'), JSON_UNESCAPED_UNICODE),
-        no_calendars_found_u: @json(__('messages.no_calendars_found'), JSON_UNESCAPED_UNICODE),
-        error_discovering_calendars_u: @json(__('messages.error_discovering_calendars'), JSON_UNESCAPED_UNICODE),
-        save_schedule_first_u: @json(__('messages.save_schedule_first'), JSON_UNESCAPED_UNICODE),
-        connecting_u: @json(__('messages.connecting'), JSON_UNESCAPED_UNICODE),
-        connect_u: @json(__('messages.connect'), JSON_UNESCAPED_UNICODE),
-        caldav_settings_saved_u: @json(__('messages.caldav_settings_saved'), JSON_UNESCAPED_UNICODE),
-        failed_to_save_settings_u: @json(__('messages.failed_to_save_settings'), JSON_UNESCAPED_UNICODE),
-        sync_direction_updated_u: @json(__('messages.sync_direction_updated'), JSON_UNESCAPED_UNICODE),
-        confirm_disconnect_caldav_u: @json(__('messages.confirm_disconnect_caldav'), JSON_UNESCAPED_UNICODE),
-        disconnecting_u: @json(__('messages.disconnecting'), JSON_UNESCAPED_UNICODE),
-        disconnect_u: @json(__('messages.disconnect'), JSON_UNESCAPED_UNICODE),
-        failed_to_disconnect_u: @json(__('messages.failed_to_disconnect'), JSON_UNESCAPED_UNICODE),
-        eg: @json(__('messages.eg')),
-        field_regex_matches: @json(__('messages.field_regex_matches')),
-        field_regex_does_not_match: @json(__('messages.field_regex_does_not_match')),
-        field_regex_invalid: @json(__('messages.field_regex_invalid')),
-        are_you_sure_u: @json(__('messages.are_you_sure'), JSON_UNESCAPED_UNICODE),
-        failed_to_delete_image: @json(__('messages.failed_to_delete_image')),
-        gold: @json(__('messages.gold')),
-        silver: @json(__('messages.silver')),
-        bronze: @json(__('messages.bronze')),
-        save: @json(__('messages.save')),
-        add_sponsor: @json(__('messages.add_sponsor')),
-        sponsor_needs_logo_u: @json(__('messages.sponsor_needs_logo'), JSON_UNESCAPED_UNICODE),
-        remove_category_in_use_confirm: @json(__('messages.remove_category_in_use_confirm')),
-        reset_categories_confirm: @json(__('messages.reset_categories_confirm')),
-        verify_u: @json(__('messages.verify'), JSON_UNESCAPED_UNICODE),
-        add_link: @json(__('messages.add_link')),
-        remove: @json(__('messages.remove')),
-        copy: @json(__('messages.copy')),
-        edit: @json(__('messages.edit')),
-        add: @json(__('messages.add')),
-        cancel: @json(__('messages.cancel')),
-        short_link_help: @json(__('messages.short_link_help')),
-        link_hide_from_page: @json(__('messages.link_hide_from_page')),
-        link_show_on_page: @json(__('messages.link_show_on_page')),
-        link_hidden_from_page: @json(__('messages.link_hidden_from_page')),
-        field_required: @json(__('messages.field_required')),
-        social_link_handle_required: @json(__('messages.social_link_handle_required')),
-        checking: @json(__('messages.checking')),
-        error_occurred: @json(__('messages.error_occurred')),
-    },
-    galleryOn: @json($role->exists && $galleryMode !== 'locked'),
-@if ($role->exists && $galleryMode !== 'locked')
-    get uploadUrl() { return @json($galleryUploadUrl); },
-    draftToken: @json($galleryState['token']),
-    get csrf() { return @json(csrf_token()); },
-    get max() { return @json(\App\Services\Media\GalleryUtils::maxImages()); },
-    get maxBytes() { return @json(\App\Services\Media\GalleryUtils::maxUploadBytes()); },
-    get initialImages() { return @json($galleryState['images']); },
-    get knownIds() { return @json($galleryState['known']); },
-@endif
-@if ($role->exists && $role->subdomain)
-    get testEmailUrl() { return '{{ route("role.test_email", ["subdomain" => $role->subdomain]) }}'; },
-@endif
-@if (! ($role->exists && $role->subdomain))
-    get testEmailUrl() { return null; },
-@endif
-@if ($role->exists && $role->subdomain)
-    get testFeedbackUrl() { return '{{ route("role.test_feedback_email", ["subdomain" => $role->subdomain]) }}'; },
-@endif
-@if (! ($role->exists && $role->subdomain))
-    get testFeedbackUrl() { return null; },
-@endif
-@if ($role->exists && $role->subdomain)
-    get caldavSubdomain() { return '{{ $role->subdomain }}'; },
-@endif
-@if (! ($role->exists && $role->subdomain))
-    get caldavSubdomain() { return null; },
-@endif
+    gallerySetup: @json($galleryEditor->setup()),
+    testMailSetup: @json((new \App\View\Schedules\TestMailButtons($role, auth()->user()))->setup()),
     customLabelsOn: @json($role->isPro()),
-    get isNewSchedule() { return {{ $role->exists ? 'false' : 'true' }}; },
-    get feedbackDisabled() { return {{ $feedbackDisabled ? 'true' : 'false' }}; },
-    get feedbackDelayHint() { return @json(__('messages.feedback_delay_hint', ['time' => '__TIME__'])); },
-    get subscheduleLineClass() { return `{{ $subscheduleSecondName ? '' : 'no-second' }}`; },
-    get nameHtml() { return `{{ __('messages.name') }}`; },
-    subscheduleSecondName: @json($subscheduleSecondName),
-    get secondNameLabelHtml() { return `{{ $secondNameLabel }}`; },
-    get colorHtml() { return `{{ __('messages.color') }}`; },
-    get removeHtml() { return `{{ __('messages.remove') }}`; },
-    get appHostname() { return '{{ config("services.digitalocean.app_hostname") }}'; },
-    get scheduleUrl() { return '{{ $role->exists ? $scheduleUrl : "" }}'; },
-    roleExists: @json($role->exists),
-@if ($role->exists)
-    get testImportUrl() { return '{{ route("role.test_import", ["subdomain" => $role->subdomain]) }}'; },
-@endif
-    get csrfToken() { return '{{ csrf_token() }}'; },
-    get importTestResultsHtml() { return `{{ __("messages.import_test_results") }}`; },
-    get consoleOutputHtml() { return `{{ __("messages.console_output") }}`; },
-    get closeHtml() { return `{{ __("messages.close") }}`; },
-    get urlHtml() { return `{{ __('messages.url') }}`; },
-    get searchSchedulesAutocompleteHtml() { return `{{ __('messages.search_schedules_autocomplete') }}`; },
-    get currentSubdomain() { return '{{ $role->subdomain ?? '' }}'; },
-    get searchSubdomainsUrl() { return '{{ route("role.search-subdomains") }}'; },
-    get cityHtml() { return `{{ __('messages.city') }}`; },
-    get placeholderCityHtml() { return `{{ __('messages.placeholder_city') }}`; },
-    get userCalendarId() { return @json($userCalendarId ?? ''); },
-    get forceSyncToGoogleUrl() { return @json($role->exists && $role->subdomain ? route('google.calendar.force_sync_to_google', ['subdomain' => $role->subdomain]) : ''); },
-    get googleCalendarsUrl() { return '{{ url('/google-calendar/calendars') }}'; },
-    get microsoftCalendarsUrl() { return '{{ url('/microsoft-calendar/calendars') }}'; },
-    get userMicrosoftCalendarId() { return @json($userMicrosoftCalendarId ?? ''); },
-    get googleSyncUrl() { return '{{ url('/google-calendar/sync/' . $role->subdomain) }}'; },
-    get feedbackTestConfirm() { return @json(__('messages.feedback_test_confirm', ['email' => auth()->user()->email])); },
+    feedbackSetup: @json($feedbackEditor->setup()),
+    subSchedulesSetup: @json($subSchedules->setup()),
+    addressSetup: @json((new \App\View\Schedules\AddressEditor($role))->setup()),
+    addressCheckSetup: @json((new \App\View\Schedules\AddressCheckEditor)->setup()),
+    importSetup: @json((new \App\View\Schedules\ImportListsEditor($role))->setup()),
+    calendarsSetup: @json((new \App\View\Schedules\CalendarsEditor($role, auth()->user(), $userCalendarId ?? null, $userMicrosoftCalendarId ?? null))->setup()),
     get emailFailing() { return @json((new \App\Services\Schedules\ScheduleMailServer($role))->isEmailSettingsFailureActive()); },
-    get summaryWords() { return @json($summaryWords, JSON_UNESCAPED_UNICODE); },
-    get defaultCategoriesSummary() { return @json(__('messages.default_categories_summary', ['count' => '__N__']), JSON_UNESCAPED_UNICODE); },
-    get storedSponsorCount() { return {{ (int) ($storedSponsorCount ?? 0) }}; },
-    get caldavTestConnectionUrl() { return '{{ url('/caldav/test-connection') }}'; },
-    get caldavDiscoverCalendarsUrl() { return '{{ url('/caldav/discover-calendars') }}'; },
-    get caldavSettingsUrl() { return '{{ url('/caldav/settings') }}/'; },
-    get caldavSyncDirectionUrl() { return '{{ url('/caldav/sync-direction') }}/'; },
-    get caldavDisconnectUrl() { return '{{ url('/caldav/disconnect') }}/'; },
-    get eventCustomFieldCounter() { return {{ max(array_map(function($key) { return str_starts_with($key, 'new_') ? (int) substr($key, 4) + 1 : 0; }, array_keys($role->event_custom_fields ?? ['_' => 0]))) }}; },
-    get usedEventFieldIndices() { return @json(array_values(array_filter(array_map(fn($f) => $f['index'] ?? null, $role->event_custom_fields ?? [])))); },
-    get aiPromptExamples() { return @json(array_map(fn($i) => __("messages.ai_prompt_example_$i"), range(1, 20))); },
-    get eventFieldRegexPresets() { return @json($customFieldRegexPresetsJs); },
-    get fieldNameRaw() { return `{!! __('messages.field_name') !!}`; },
-    get fieldTypeRaw() { return `{!! __('messages.field_type') !!}`; },
-    get typeStringRaw() { return `{!! __('messages.type_string') !!}`; },
-    get typeMultilineStringRaw() { return `{!! __('messages.type_multiline_string') !!}`; },
-    get typeSwitchRaw() { return `{!! __('messages.type_switch') !!}`; },
-    get typeDateRaw() { return `{!! __('messages.type_date') !!}`; },
-    get typeDropdownRaw() { return `{!! __('messages.type_dropdown') !!}`; },
-    get typeMultiselectRaw() { return `{!! __('messages.type_multiselect') !!}`; },
-    customFieldSecondName: @json($role->language_code !== 'en'),
-    get autoTranslatedPlaceholderRaw() { return `{!! __('messages.auto_translated_placeholder') !!}`; },
-    get fieldOptionsRaw() { return `{!! __('messages.field_options') !!}`; },
-    get optionsPlaceholderRaw() { return `{!! __('messages.options_placeholder') !!}`; },
-    get fieldRegexRaw() { return `{!! __('messages.field_regex') !!}`; },
-    get fieldRegexPresetRaw() { return `{!! __('messages.field_regex_preset') !!}`; },
-    get fieldRegexPlaceholderRaw() { return `{!! __('messages.field_regex_placeholder') !!}`; },
-    get fieldRegexHelpRaw() { return `{!! __('messages.field_regex_help') !!}`; },
-    get fieldRegexTestRaw() { return `{!! __('messages.field_regex_test') !!}`; },
-    get fieldRegexHintRaw() { return `{!! __('messages.field_regex_hint') !!}`; },
-    get fieldRegexHintPlaceholderRaw() { return `{!! __('messages.field_regex_hint_placeholder') !!}`; },
-    get aiPromptCustomFieldRaw() { return `{!! __('messages.ai_prompt_custom_field') !!}`; },
-    get aiPromptCustomFieldHelpRaw() { return `{!! __('messages.ai_prompt_custom_field_help') !!}`; },
-    get fieldRequiredRaw() { return `{!! __('messages.field_required') !!}`; },
-    get fieldPrivateHelpRaw() { return `{!! __('messages.field_private_help') !!}`; },
-    get fieldPrivateRaw() { return `{!! __('messages.field_private') !!}`; },
-    get fieldShowOnRequestHelpRaw() { return `{!! __('messages.field_show_on_request_help') !!}`; },
-    get fieldShowOnRequestRaw() { return `{!! __('messages.field_show_on_request') !!}`; },
-    get fieldShowOnEventHelpHtml() { return `{{ __('messages.field_show_on_event_help') }}`; },
-    get fieldShowOnEventHtml() { return `{{ __('messages.field_show_on_event') }}`; },
-    get fieldShowAsFilterHtml() { return `{{ __('messages.field_show_as_filter') }}`; },
-    get moreOptionsRaw() { return `{!! __('messages.more_options') !!}`; },
-    get removeRaw() { return `{!! __('messages.remove') !!}`; },
-    get fieldShowAsFilterHelpHtml() { return `{{ __('messages.field_show_as_filter_help') }}`; },
-    get fieldShowOnEventSwitchNoteHtml() { return `{{ __('messages.field_show_on_event_switch_note') }}`; },
-    get fieldRequestAnswerPublicNoteHtml() { return `{{ __('messages.field_request_answer_public_note') }}`; },
-    get fieldFilterPrivateNoteHtml() { return `{{ __('messages.field_filter_private_note') }}`; },
-    get eventFieldFilterableTypes() { return @json(\App\Models\Role::FILTERABLE_CUSTOM_FIELD_TYPES); },
+    summariesSetup: @json((new \App\View\Schedules\SummariesEditor($role, auth()->user(), $galleryEditor))->setup()),
+    customFieldsSetup: @json((new \App\View\Schedules\CustomFieldsEditor($role, $secondNameLabel, $refusedPost))->setup()),
+    sponsorsSetup: @json((new \App\View\Schedules\SponsorsEditor($role))->setup()),
+    translationSetup: @json((new \App\View\Schedules\TranslationEditor($role))->setup()),
+    mergeVenueSetup: @json((new \App\View\Schedules\MergeVenueEditor($role, $mergeCandidates ?? null))->setup()),
 @if ($role->isPro())
-    get customLabelDefaults() { return @json(collect(\App\View\Schedules\ScheduleLook::getCustomizableLabels())->mapWithKeys(fn($v, $k) => [$k => $k === 'lineup' ? \App\Services\Schedules\ScheduleTypeLabel::lineup() : __('messages.' . $k)])); },
-    get showEnField() { return {{ ($role->language_code !== 'en') ? 'true' : 'false' }}; },
+    customLabelsSetup: @json((new \App\View\Schedules\CustomLabelsEditor($role, $secondNameLabel, $refusedPost))->setup()),
 @endif
-    get maxSponsors() { return @json(config('app.max_sponsors')); },
-    get maxSponsorsReached() { return @json(__('messages.max_sponsors_reached', ['count' => config('app.max_sponsors')]), JSON_UNESCAPED_UNICODE); },
-    get showNameEnField() { return @json($role->language_code !== 'en' || app()->getLocale() !== 'en'); },
-    get categorySecondNameLabel() { return @json(__('messages.name').' ('.$role->translationLanguageName().')'); },
-    roleHasSubdomain: @json($role->exists && $role->subdomain),
-@if ($role->exists && $role->subdomain)
-    get updateAllCategoriesUrl() { return '{{ route("role.update_all_categories", ["subdomain" => $role->subdomain]) }}'; },
-    get updateAllSlugsUrl() { return '{{ route("role.update_all_slugs", ["subdomain" => $role->subdomain]) }}'; },
-@endif
-    get phoneSendCodeUrl() { return '{{ $role->exists ? route("role.phone.send_code", ["subdomain" => $role->subdomain]) : "" }}'; },
-    get phoneVerifyCodeUrl() { return '{{ $role->exists ? route("role.phone.verify_code", ["subdomain" => $role->subdomain]) : "" }}'; },
-    get schedulePathBase() { return @json($schedulePathBase); },
-    get linkSlugMax() { return {{ \App\Services\Links\ShortLinks::LINK_SLUG_MAX }}; },
-    get previewLinkUrl() { return @json($role->subdomain ? route('role.preview_link', ['subdomain' => $role->subdomain]) : ''); },
-    get reservedSlugs() { return @json(\App\Services\Links\ShortLinks::reservedPathSlugs()); },
-    get platformSlugs() { return @json(\App\Services\Links\SocialPlatforms::getUniquePlatforms()); },
-    get groupSlugs() { return @json($role->groups->pluck('slug')->filter()->map(fn ($s) => strtolower($s))->values()); },
-    get shortLinkInvalid() { return @json(__('messages.short_link_invalid', ['slug' => ''])); },
-    get shortLinkReserved() { return @json(__('messages.short_link_reserved', ['slug' => ':slug'])); },
-    get shortLinkTaken() { return @json(__('messages.short_link_taken', ['slug' => ':slug'])); },
-    // The scripts that stood in the form's body: translation, glossary, merge, gift cards, push, a member's calendar.
-    mergeVenueOn: @json(($role->isVenue()) && (! $role->isClaimed() && isset($mergeCandidates) && $mergeCandidates->count() > 0)),
-@if ($role->isVenue())
-@if (! $role->isClaimed() && isset($mergeCandidates) && $mergeCandidates->count() > 0)
-    get mergePreviewUrl() { return '{{ route('role.merge_preview', ['subdomain' => $role->subdomain]) }}?target_subdomain='; },
-@endif
-@endif
-    pushOn: @json(\App\Services\Messaging\OneSignalService::isConfigured()),
-@if (\App\Services\Messaging\OneSignalService::isConfigured())
-    get pushSubscribeUrl() { return '{{ route('push.subscribe') }}'; },
-    get pushTestUrl() { return '{{ route('push.test') }}'; },
-@endif
-    memberGoogleSyncOn: @json((auth()->id() != $role->user_id) && (auth()->user()->google_token)),
-@if (auth()->id() != $role->user_id)
-@if (auth()->user()->google_token)
-    get memberGoogleCalendarsUrl() { return '{{ url("/google-calendar/calendars") }}'; },
-    get noSyncOption() { return '<option value="">{{ __("messages.no_sync") }}</option>'; },
-    get errorLoadingCalendarsOption() { return '<option value="">{{ __("messages.error_loading_calendars") }}</option>'; },
-    get memberSyncUrl() { return '{{ url("/google-calendar/member-sync/" . $role->subdomain) }}'; },
-@endif
-@endif
+    categoriesSetup: @json($categories->setup()),
+    defaultCategorySetup: @json($defaultCategoryEditor->setup()),
+    eventSlugsSetup: @json((new \App\View\Schedules\EventSlugsEditor($role))->setup()),
+    phoneCheckSetup: @json((new \App\View\Schedules\PhoneCheckEditor($role))->setup()),
+    linksSetup: @json((new \App\View\Schedules\LinksEditor($role, $schedulePathBase))->setup()),
+    // The scripts that stood in the form's body: gift cards, push.
+    giftCardsSetup: @json((new \App\View\Schedules\GiftCardsEditor)->setup()),
+    pushSetup: @json((new \App\View\Schedules\PushEditor)->setup()),
     // The head slot's script: the shared helpers and the style fields' seeding.
-    get allFonts() { return @json($fonts); },
-    get scriptBackground() { return @json($scriptBackground); },
-    get scriptBackgroundColors() { return @json($scriptBackgroundColors); },
-    get scriptFontFamily() { return @json($scriptFontFamily); },
+    stylePicturesSetup: @json((new \App\View\Schedules\StylePicturesEditor)->setup()),
+    styleSetup: @json((new \App\View\Schedules\StyleEditor($role, $fonts))->setup()),
     get scriptLanguageCode() { return @json($scriptLanguageCode); },
     get scriptTimezone() { return @json(\App\Utils\TimezoneUtils::canonicalize(old('timezone', $role->timezone)) ?? old('timezone', $role->timezone)); },
-    get headerImageKeywords() { return @json(\App\Models\Role::HEADER_IMAGE_KEYWORDS); },
-    get validateAddressUrl() { return '{{ route('validate_address') }}'; },
 };
 </script>
 
@@ -6083,10 +5645,10 @@ window.RoleEditConfig = {
         ['key' => 'font', 'label' => __('messages.font'), 'has_value' => $role->font_family !== 'Roboto'],
         ['key' => 'background_image', 'label' => __('messages.background_image'), 'has_value' => (bool)$role->background_image_url],
     ]"
-    endpoint="{{ $role->exists ? url('/'.$role->subdomain.'/generate-style') : url('/generate-style') }}"
-    imageEndpoint="{{ $role->exists ? url('/'.$role->subdomain.'/generate-style-image') : url('/generate-style-image') }}"
+    endpoint="{{ url('/'.$role->subdomain.'/generate-style') }}"
+    imageEndpoint="{{ url('/'.$role->subdomain.'/generate-style-image') }}"
     :imageElements="['profile_image', 'header_image', 'background_image']"
-    :promptEndpoint="$role->exists ? url('/'.$role->subdomain.'/get-style-prompt') : url('/get-style-prompt')"
+    :promptEndpoint="url('/'.$role->subdomain.'/get-style-prompt')"
     successCallback="handleAiStyleResults"
     extraDataCallback="getStyleExtraData"
     checkValuesCallback="getStyleCurrentValues"
@@ -6118,8 +5680,8 @@ window.RoleEditConfig = {
         ['key' => 'short_description', 'label' => __('messages.short_description'), 'has_value' => (bool)$role->short_description],
         ['key' => 'description', 'label' => __('messages.description'), 'has_value' => (bool)$role->description],
     ]"
-    endpoint="{{ $role->exists ? url('/'.$role->subdomain.'/generate-schedule-details') : url('/generate-schedule-details') }}"
-    :promptEndpoint="$role->exists ? url('/'.$role->subdomain.'/get-schedule-details-prompt') : url('/get-schedule-details-prompt')"
+    endpoint="{{ url('/'.$role->subdomain.'/generate-schedule-details') }}"
+    :promptEndpoint="url('/'.$role->subdomain.'/get-schedule-details-prompt')"
     successCallback="handleAiScheduleDetailsResults"
     extraDataCallback="getScheduleDetailsExtraData"
     checkValuesCallback="getScheduleDetailsCurrentValues"

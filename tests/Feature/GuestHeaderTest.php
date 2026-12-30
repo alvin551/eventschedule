@@ -2,10 +2,12 @@
 
 namespace Tests\Feature;
 
+use App\Models\Role;
 use App\Queries\Events\UpcomingEvents;
 use App\Services\GuestPages\GuestHeader;
 use App\Services\Schedules\ScheduleSelling;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Tests\Feature\Concerns\CreatesScheduleData;
 use Tests\TestCase;
 
@@ -103,6 +105,42 @@ class GuestHeaderTest extends TestCase
      * address is anybody's to type, so the link is drawn only for a live, listed curator that
      * has an accepted event of this venue on its own list.
      */
+    /**
+     * A venue whose own custom domain sits under a curator's (babity.valley.test under
+     * valley.test) lives on that curator's site, so its page offers the way back to a visitor who
+     * came straight in, with no ?from= (the same curator, 2026-12). Only the parent domain counts,
+     * both domains must be live, and the curator must still list one of the venue's events.
+     */
+    public function test_a_venue_on_a_curators_domain_offers_the_way_back_to_everyone(): void
+    {
+        $owner = $this->createOwner();
+        $venue = $this->createRole($owner, 'venue', ['name' => 'Babity']);
+        $curator = $this->createRole($owner, 'curator', ['name' => 'Valley Live', 'subdomain' => 'valleylive']);
+        $event = $this->createEvent($venue, ['name' => 'Flora']);
+        $event->roles()->attach($curator->id, ['is_accepted' => true]);
+
+        $live = ['custom_domain_mode' => 'direct', 'custom_domain_status' => 'active'];
+        DB::table('roles')->where('id', $curator->id)->update(['custom_domain_host' => 'valley.test'] + $live);
+        DB::table('roles')->where('id', $venue->id)->update(['custom_domain_host' => 'babity.valley.test'] + $live);
+
+        $this->assertSame($curator->id, GuestHeader::cameFrom($venue->fresh(), null)?->id);
+        $this->assertSame($curator->id, GuestHeader::cameFrom($venue->fresh(), '')?->id);
+
+        // Not while the venue's domain is still being set up.
+        DB::table('roles')->where('id', $venue->id)->update(['custom_domain_status' => 'pending']);
+        $this->assertNull(GuestHeader::cameFrom($venue->fresh(), null));
+        DB::table('roles')->where('id', $venue->id)->update(['custom_domain_status' => 'active']);
+
+        // Not once the curator no longer lists any of the venue's events.
+        $event->roles()->updateExistingPivot($curator->id, ['is_accepted' => false]);
+        $this->assertNull(GuestHeader::cameFrom($venue->fresh(), null));
+        $event->roles()->updateExistingPivot($curator->id, ['is_accepted' => true]);
+
+        // A venue on an address of its own names nobody.
+        DB::table('roles')->where('id', $venue->id)->update(['custom_domain_host' => 'babity.test']);
+        $this->assertNull(GuestHeader::cameFrom($venue->fresh(), null));
+    }
+
     public function test_a_venue_opened_from_a_curators_list_offers_the_way_back(): void
     {
         $owner = $this->createOwner();
@@ -114,6 +152,7 @@ class GuestHeaderTest extends TestCase
         $header = $this->header($this->page($venue, '?from=valleylive'));
         $this->assertStringContainsString('<a href="'.$curator->getGuestUrl().'" class="gk-came-from" v-pre>', $header);
         $this->assertStringContainsString('<bdi>Valley Live</bdi>', $header);
+        $this->assertStringContainsString(str_replace('__N__', '<bdi>Valley Live</bdi>', e(__('messages.back_to_name', ['name' => '__N__']))), $header, 'it says Back to, with the name');
         $this->assertSame('Valley Live', GuestHeader::cameFrom($venue, 'ValleyLive ')?->name, 'case and spaces are forgiven');
 
         // Nothing without the word, for a curator that does not list this venue, for one that
@@ -382,9 +421,8 @@ class GuestHeaderTest extends TestCase
         $edit = $this->actingAs($owner)->get('/'.$washed->subdomain.'/edit')->assertOk()->getContent();
         $this->assertMatchesRegularExpression('~<option value="gradient" SELECTED>\s*'.preg_quote(__('messages.header_image_gradient'), '~').'</option>~', $edit);
         $this->assertStringNotContainsString('images/headers/gradient', $edit);
-        // The form's script is a module since F2a (docs/REFACTOR_PLAN.md); the page's island holds the list.
-        $this->assertStringContainsString('get headerImageKeywords() { return ["none","gradient","logos"]; }', $edit);
-        $this->assertStringContainsString('RoleEditConfig.headerImageKeywords.indexOf(value) === -1', file_get_contents(resource_path('js/pages/role-edit.js')), 'the form\'s script knows the value names no picture');
+        // The Style tab's pickers and preview know which values name no picture (resources/js/style/state.js).
+        $this->assertStringContainsString("export const HEADER_KEYWORDS = ['".implode("', '", Role::HEADER_IMAGE_KEYWORDS)."'];", file_get_contents(resource_path('js/style/state.js')));
     }
 
     public function test_the_name_is_text_whatever_it_holds_and_steps_down_when_long(): void

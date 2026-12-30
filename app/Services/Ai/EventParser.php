@@ -12,6 +12,9 @@ use App\Services\Outbound\LinkPreview;
 use App\Services\Schedules\NameMatch;
 use App\Services\Schedules\ScheduleCategories;
 use App\Services\Schedules\ScheduleCustomFields;
+use App\Services\Ticketing\ElsewherePrice;
+use App\Services\Ticketing\ElsewhereSaleState;
+use App\Services\Venues\StreetLine;
 use App\Utils\CountryUtils;
 use App\Utils\TextUtils;
 use App\Utils\UrlUtils;
@@ -231,8 +234,8 @@ final class EventParser
             'short_description_en' => 'English translation, only if the short_description is not English',
             'event_date_time' => 'YYYY-MM-DD HH:MM',
             'event_duration' => 'in hours',
-            'event_details' => 'In original language, using markdown formatting with as much accurate text as possible describing the event',
-            'event_address' => 'Just the street address, do not include the city or state',
+            'event_details' => 'The event\'s full description as the page or text writes it: every paragraph about this event, in its own words and order, as markdown. Never summarise, shorten or rewrite. Leave out navigation, cookie and newsletter text, and other events',
+            'event_address' => 'Only the street line: the building number and street name, and a unit or floor if given. Never include the city, state or region, postal code or country, which have their own fields',
             'event_address_en' => 'English translation, only if the event address is not English',
             'event_city' => '',
             'event_city_en' => 'English translation, only if the event city is not English',
@@ -243,6 +246,8 @@ final class EventParser
             'registration_url' => '',
             'ticket_price' => 'Price of admission (numeric value only, no currency symbol); the lowest price when several are given',
             'ticket_price_max' => 'Highest price, only when admission is a range or several prices (e.g. 80 for "60-80"); numeric value only, otherwise empty',
+            'ticket_price_from' => 'yes only when the source gives a starting price with no top ("from £60", "£60+"), otherwise empty',
+            'ticket_status' => 'sold_out, not_started, or empty when tickets are on sale or it is not said',
             'ticket_currency' => 'Currency code (e.g., USD, EUR, ILS) if price is mentioned',
             'venue_name' => '',
             'venue_name_en' => 'English translation, only if the venue name is not English',
@@ -350,6 +355,8 @@ final class EventParser
                 }
             }
 
+            $data[$key] = self::streetLineOnly($data[$key]);
+
             // Convert category name to category ID
             if (! empty($item['category_name'])) {
                 $categoryName = trim($item['category_name']);
@@ -359,6 +366,12 @@ final class EventParser
 
             // Process ticket price - extract numeric values, a range ("60-80") into both ends
             $data[$key] = self::readTicketPrice($data[$key], $item);
+
+            // The ticket status of an event sold elsewhere (ElsewhereSaleState), as the form stores it.
+            unset($data[$key]['ticket_status']);
+            if ($state = ElsewhereSaleState::fromSource($item['ticket_status'] ?? '')) {
+                $data[$key]['external_sale_state'] = $state;
+            }
 
             // Process ticket currency - normalize to uppercase code
             if (! empty($item['ticket_currency'])) {
@@ -411,6 +424,37 @@ final class EventParser
         }
 
         return $data;
+    }
+
+    /**
+     * The street field without the city, state, postal code and country that came in their own
+     * fields (StreetLine), from every source: the model, a page's event data, a feed.
+     */
+    private static function streetLineOnly(array $row): array
+    {
+        $city = (string) ($row['event_city'] ?? '');
+        $state = (string) ($row['event_state'] ?? '');
+        $postal = (string) ($row['event_postal_code'] ?? '');
+        $country = (string) ($row['event_country_code'] ?? '');
+
+        // A postal code the source left in the street line, with its own field empty, moves there.
+        if (trim($postal) === '' && is_string($row['event_address'] ?? null)
+            && ($found = StreetLine::postalIn($row['event_address'], $city, $country)) !== null) {
+            $row['event_postal_code'] = $postal = $found;
+        }
+
+        if (is_string($row['event_address'] ?? null)) {
+            $row['event_address'] = StreetLine::strip($row['event_address'], $city, $state, $postal, $country);
+        }
+
+        // The English line may name the place in English or as written.
+        if (is_string($row['event_address_en'] ?? null) && $row['event_address_en'] !== '') {
+            $english = StreetLine::strip($row['event_address_en'], (string) ($row['event_city_en'] ?? '') ?: $city,
+                (string) ($row['event_state_en'] ?? '') ?: $state, $postal, $country);
+            $row['event_address_en'] = StreetLine::strip($english, $city, $state, $postal, $country);
+        }
+
+        return $row;
     }
 
     /**
@@ -914,10 +958,12 @@ final class EventParser
      * The admission price of a parsed row as numbers. "$20", "20.00" and "20 USD" are 20; a range
      * ("60-80", "₪60 - ₪80", "60 to 80"), or a ticket_price_max the model answered, fills
      * ticket_price_max too, which is kept only above the price (App\Services\Ticketing\ElsewherePrice).
+     * A starting price with no top ("from 60", "60+", or the model's ticket_price_from) sets
+     * ticket_price_from.
      */
     private static function readTicketPrice(array $row, array $item): array
     {
-        unset($row['ticket_price_max']);
+        unset($row['ticket_price_max'], $row['ticket_price_from']);
         if (empty($item['ticket_price'])) {
             return $row;
         }
@@ -938,6 +984,13 @@ final class EventParser
         }
         if ($top !== null && $top > $row['ticket_price']) {
             $row['ticket_price_max'] = $top;
+        } elseif ($row['ticket_price'] > 0) {
+            // A starting price with no top: the model said so, or the price itself says "from 60"
+            // or "60+". Kept only beside no top (App\Services\Ticketing\ElsewherePrice::settle()).
+            $said = $item['ticket_price_from'] ?? '';
+            if ($said === true || in_array(strtolower(trim((string) $said)), ['yes', 'true', '1'], true) || ElsewherePrice::saysFrom($priceValue)) {
+                $row['ticket_price_from'] = true;
+            }
         }
 
         return $row;

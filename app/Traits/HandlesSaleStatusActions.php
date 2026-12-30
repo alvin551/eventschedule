@@ -8,6 +8,7 @@ use App\Models\Sale;
 use App\Models\User;
 use App\Services\Outbound\WebhookService;
 use App\Services\Seating\SeatHoldService;
+use App\Services\Ticketing\BookedRevenue;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -24,7 +25,7 @@ use Illuminate\Support\Facades\DB;
  *    left the guests' revenue on the books.
  *  - Only the API's mark_paid re-read the sale under lockForUpdate. Its refund and cancel mutated
  *    an instance read before the request, so a webhook or the ReleaseTickets cron landing in
- *    between could be overwritten with a stale status - firing Sale::booted's restore hook twice
+ *    between could be overwritten with a stale status - firing SaleObserver's restore hook twice
  *    and double-crediting a redeemed gift card.
  *
  * Every method here re-reads the sale under lockForUpdate and re-asserts its own precondition
@@ -96,7 +97,7 @@ trait HandlesSaleStatusActions
                 'event_id' => $leg->event_id,
                 'amount' => $leg->legTotalPayment(),
                 'promo' => $leg->legTotalDiscount(),
-                'date' => $leg->created_at?->toDateString(),
+                'booked_on' => $leg->status === 'paid' ? BookedRevenue::dayOf($leg) : null,
                 'status' => $leg->status,
             ])
             ->all();
@@ -132,18 +133,20 @@ trait HandlesSaleStatusActions
      * cancel and refund cascades deliberately DO reach a paid sibling (only expiry is narrowed to
      * unpaid), so cancelling an unpaid anchor released a paid leg while leaving its revenue on the
      * books - and cancelling a paid anchor debited unpaid legs that had never been credited.
+     *
+     * Off the day it was booked under, and nothing for a paid sale that never was (BookedRevenue).
      */
     private function decrementSaleAnalytics(array $legs): void
     {
         foreach ($legs as $leg) {
-            if ($leg['status'] !== 'paid') {
+            if ($leg['status'] !== 'paid' || $leg['booked_on'] === null) {
                 continue;
             }
 
-            AnalyticsEventsDaily::decrementSale($leg['event_id'], $leg['amount'], $leg['date']);
+            AnalyticsEventsDaily::decrementSale($leg['event_id'], $leg['amount'], $leg['booked_on']);
 
             if ($leg['promo'] > 0) {
-                AnalyticsEventsDaily::decrementPromoSale($leg['event_id'], $leg['promo'], $leg['date']);
+                AnalyticsEventsDaily::decrementPromoSale($leg['event_id'], $leg['promo'], $leg['booked_on']);
             }
         }
     }
@@ -181,7 +184,7 @@ trait HandlesSaleStatusActions
             $locked->status = 'refunded';
             $locked->save();
 
-            // RSVP sales are decremented by the Sale::booted hook instead.
+            // RSVP sales are decremented by the SaleObserver hook instead.
             if ($locked->payment_method !== 'rsvp') {
                 $this->decrementSaleAnalytics($legs);
             }
@@ -225,8 +228,9 @@ trait HandlesSaleStatusActions
             }
 
             $pre = $locked->status;
+            $wasDeleted = (bool) $locked->is_deleted;
 
-            // Cancel first so Sale::booted releases the ticket inventory.
+            // Cancel first so SaleObserver releases the ticket inventory.
             if (in_array($locked->status, ['unpaid', 'paid'])) {
                 $legs = $this->saleAnalyticsLegs($locked);
 
@@ -239,7 +243,7 @@ trait HandlesSaleStatusActions
             } else {
                 // This sale is ALREADY released, so the branch above did not run and no status
                 // cascade fired - but a sibling can still be live. The expiry cascade is narrowed
-                // to `unpaid` rows (Sale::booted), so a leg paid in cash at the door survives an
+                // to `unpaid` rows (SaleObserver), so a leg paid in cash at the door survives an
                 // expired anchor, and `amount_mismatch` does not cascade at all. The raw
                 // is_deleted update below fires NO model events, so without this those rows keep
                 // their seats out of inventory forever and their revenue on the books, while
@@ -272,6 +276,10 @@ trait HandlesSaleStatusActions
                     $sibling->save();
                 }
 
+                if ($locked->status === 'amount_mismatch' && ! $wasDeleted) {
+                    $this->putMismatchedTicketsBack($locked);
+                }
+
                 // saleAnalyticsLegs() rejects rows already cancelled/refunded/expired, so $locked
                 // itself is correctly dropped - it was decremented when it was released. An
                 // `amount_mismatch` row survives that filter but decrementSaleAnalytics() only
@@ -301,7 +309,7 @@ trait HandlesSaleStatusActions
                 $siblings->update(['is_deleted' => true]);
             }
 
-            // Allocated seats go back to the map. Sale::booted only releases on a status change to
+            // Allocated seats go back to the map. SaleObserver only releases on a status change to
             // cancelled/refunded/expired - and an `amount_mismatch` sale takes the branch above
             // that never changes status, so its seats stayed `sold` against a row that had
             // vanished from every list, with no tooling to recover them.
@@ -309,6 +317,23 @@ trait HandlesSaleStatusActions
 
             return $pre;
         });
+    }
+
+    /**
+     * A sale whose payment did not match keeps its status when it is deleted, so nothing released
+     * what it held: its tickets go back on sale here, and the others of its party, still unpaid, are
+     * cancelled, which gives theirs back.
+     */
+    private function putMismatchedTicketsBack(Sale $locked): void
+    {
+        foreach ($locked->saleTickets()->with('ticket')->get() as $line) {
+            $line->ticket?->updateSold($locked->event_date, -$line->quantity);
+        }
+
+        foreach ($locked->isPrimarySale() ? $locked->guestSales()->where('status', 'unpaid')->get() : [] as $guest) {
+            $guest->status = 'cancelled';
+            $guest->save();
+        }
     }
 
     /**

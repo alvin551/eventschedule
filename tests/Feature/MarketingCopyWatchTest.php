@@ -74,8 +74,14 @@ class MarketingCopyWatchTest extends TestCase
     /** Editing the homepage or the pricing page must not quietly switch a phrase off. */
     public function test_every_phrase_is_still_on_the_pages_it_comes_from(): void
     {
-        $pages = $this->get('/')->getContent().$this->get('/pricing')->getContent();
-        $text = html_entity_decode(strip_tags($pages), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        // The text as the watch reads it, so a phrase that stands after a script counts there too.
+        $text = '';
+        foreach (['/', '/pricing'] as $path) {
+            $text .= MarketingCopyWatch::text($this->get($path)->getContent());
+        }
+
+        // A site copied before the homepage was rewritten still counts.
+        $this->assertContains('phrases', MarketingCopyWatch::markers('<p>'.implode('</p><p>', array_slice(MarketingCopyWatch::OLD_PHRASES, 0, 2)).'</p>'));
 
         foreach (MarketingCopyWatch::PHRASES as $phrase) {
             $this->assertStringContainsString($phrase, $text, "\"{$phrase}\" is no longer on the homepage or the pricing page");

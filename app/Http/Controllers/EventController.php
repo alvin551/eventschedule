@@ -24,6 +24,7 @@ use App\Services\Media\WaitingImage;
 use App\Services\Schedules\SchedulePlan;
 use App\Services\Ticketing\EventSelling;
 use App\Services\Ticketing\TicketPresets;
+use App\Support\RefusedPosts;
 use App\Utils\UrlUtils;
 use App\View\Events\ChangeNoticePreview;
 use App\View\Events\EventFormPage;
@@ -132,8 +133,8 @@ class EventController extends Controller
         $clonedData = session('cloned_event');
         // An agenda or a flyer from a free tool's "Publish as a live event" (ToolHandoff): read, never
         // stored, so a refresh or a refused save opens it again. A copy in progress comes first.
-        $handoff = $clonedData ? null : ToolHandoff::forForm($request);
-        $page = (new EventFormPage)->forNew($user, $role, $subdomain, $clonedData, session('pending_request'), $request->date, $handoff);
+        $handoff = $clonedData ? null : ToolHandoff::forForm($request->query());
+        $page = (new EventFormPage)->forNew($user, $role, $subdomain, $clonedData, session('pending_request'), $request->date, RefusedPosts::read(), $handoff);
 
         if ($clonedData) {
             // Clear cloned data from session
@@ -312,7 +313,7 @@ class EventController extends Controller
             return redirect()->back()->with('error', __('messages.email_not_verified'));
         }
 
-        return view('event/edit', (new EventFormPage)->forOpen($user, $role, $effectiveRole, $event, $subdomain, $this->monthOnScreen($request)));
+        return view('event/edit', (new EventFormPage)->forOpen($user, $role, $effectiveRole, $event, $subdomain, $this->monthOnScreen($request), RefusedPosts::read()));
     }
 
     public function update(EventUpdateRequest $request, SaveEvent $saveEvent, SaveEventFormExtras $saveExtras, $subdomain, $hash)
@@ -557,7 +558,7 @@ class EventController extends Controller
         $agendaImageRejected = $extras->agendaImageRejected;
 
         session()->forget(['pending_request', 'pending_request_allow_guest', 'pending_request_form']);
-        FlyerHandoff::afterSave($request, $input->flyer);
+        FlyerHandoff::afterSave($request->input('handoff_flyer'), $input->flyer);
 
         if ($event->starts_at) {
             // Schedule-local date so the redirect opens the calendar month the event appears in.
@@ -644,7 +645,7 @@ class EventController extends Controller
         }
 
         // An event landing on the schedule a setup guide belongs to: the Schedule tab answers it
-        // with the guide's "Your page" panel (SetupGuide::surface()). Only an event that is ON
+        // with the guide's "Your page" panel (SetupGuideOnPage::surface()). Only an event that is ON
         // the page: answering a draft with "is on your page" would name the last public event
         // instead, and take the toast that says the draft was saved.
         if (SetupGuide::belongsTo($request->user(), $role) && SetupGuide::onPage($event)) {

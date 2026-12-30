@@ -211,7 +211,11 @@
                     </tr>
                     <tr>
                         <td><strong>When</strong></td>
-                        <td>On your public schedule's list only: <strong>Today</strong>, <strong>Tomorrow</strong>, <strong>This weekend</strong> (Thursday to Saturday on a schedule in Hebrew, Friday and Saturday in Arabic, Friday to Sunday otherwise), <strong>Next 7 days</strong>, or <strong>Choose dates</strong>, a calendar where one day pressed shows that day and a second one ends the range. Days are your schedule's own, whatever the visitor's clock says</td>
+                        <td>On your public schedule's list only: <strong>Today</strong>, <strong>Tomorrow</strong>, <strong>This weekend</strong> (Thursday to Saturday on a schedule in Hebrew, Friday and Saturday in Arabic, Friday to Sunday otherwise), <strong>Next 7 days</strong>, <strong>This month</strong>, or <strong>Choose dates</strong>, a calendar where one day pressed shows that day and a second one ends the range, and <strong>All of [month]</strong> under it takes the whole month the calendar shows. Days are your schedule's own, whatever the visitor's clock says. The dates are kept in the address (<code>?when=weekend</code>, or <code>?start=2026-03-01&amp;end=2026-03-31</code> for days picked), so a dated list is a link you can share; a button such as This weekend always means the coming one when the link is opened</td>
+                    </tr>
+                    <tr>
+                        <td><strong>City</strong></td>
+                        <td>Offered when your upcoming events are at venues in two or more cities: each city with how many events it has, A to Z, and choosing one narrows the venue list to the venues there. It is kept in the address as <code>?city=</code>, so a link such as <code>?city=manchester</code> opens your schedule (or an <a href="{{ route('marketing.docs.sharing') }}#embed" class="doc-link">embed</a> of it) on that city's events, ready for a menu on your own website. A schedule with more upcoming events than the list loads at once still offers every city, and finds a city's events however far ahead they are</td>
                     </tr>
                     <tr>
                         <td><strong>Filters</strong></td>
@@ -219,11 +223,14 @@
                     </tr>
                     <tr>
                         <td><strong>Copy Link</strong></td>
-                        <td>Offered once a category or custom field filter is chosen. It copies your schedule's public address with that filter applied, ready to share or turn into a QR code</td>
+                        <td>Offered once a category, city, dates or custom field filter is chosen. It copies your schedule's public address with that filter applied, ready to share or turn into a QR code</td>
                     </tr>
                 </tbody>
             </table>
         </div>
+        <p class="text-gray-600 dark:text-gray-300 mb-4">
+            Above your public schedule's list, a <strong class="text-gray-900 dark:text-white">Dates</strong> pill and, where your events are in two or more cities, a <strong class="text-gray-900 dark:text-white">City</strong> pill open the panel on their section and show what is chosen, before the sub-schedule or category pills.
+        </p>
         <p class="text-gray-600 dark:text-gray-300 mb-4">
             While a filter or search is active, a row of <strong class="text-gray-900 dark:text-white">filter chips</strong> above the calendar shows what is applied; remove one with its <strong class="text-gray-900 dark:text-white">&times;</strong> or use <strong class="text-gray-900 dark:text-white">Clear Filters</strong>. Past events are left out of the list until the filters are cleared. A sub-schedule chosen on its own shows no chips: the count on the button is what says it is on.
         </p>
@@ -386,20 +393,19 @@
             Videos
         </h2>
         <p class="text-gray-600 dark:text-gray-300 mb-4">
-            The <strong class="text-gray-900 dark:text-white">Videos</strong> tab is on <strong class="text-gray-900 dark:text-white">Curator</strong> schedules only. It helps you put a video on the page of every act you list. It shows the performers appearing on your <strong class="text-gray-900 dark:text-white">upcoming accepted events</strong> who have no video yet and whose page nobody has claimed, and searches YouTube for each one by name as the page loads. An act that has claimed its page chooses its own videos, so it is not offered here.
+            The <strong class="text-gray-900 dark:text-white">Videos</strong> tab is on <strong class="text-gray-900 dark:text-white">Curator</strong> schedules only. It helps you put a video on the page of every act you list. It shows the performers appearing on your <strong class="text-gray-900 dark:text-white">upcoming accepted events</strong> who have no video yet and whose page nobody runs, and searches YouTube for each one as its row comes into view. An act whose page somebody runs chooses its own videos, so it is not offered here.
         </p>
 
         <x-doc-screenshot id="managing-schedules--videos-tab" alt="Videos tab on a Curator schedule, with every upcoming act already matched to a video" />
 
         <ul class="doc-list mb-6">
-            <li>Each act shows the <strong>event it is booked on</strong> and its date, and the event name opens that event's page in a new tab, so you can check you have the right act before picking a video</li>
-            <li>Each act gets up to six suggestions, showing the <strong>thumbnail</strong>, <strong>title</strong>, <strong>channel</strong>, <strong>view count</strong> and <strong>like count</strong>, with a <strong>Watch</strong> link that opens the video on YouTube</li>
+            <li>Each act shows its <strong>picture</strong>, the <strong>event it is booked on</strong> and its date, and the event name opens that event's page in a new tab, so you can check you have the right act before picking a video</li>
+            <li>The suggestions come in YouTube's own order of relevance, showing the <strong>thumbnail</strong>, <strong>title</strong>, <strong>channel</strong> and <strong>view count</strong>, with a <strong>Watch on YouTube</strong> link. The first three show at once, and <strong>Show more</strong> brings the rest</li>
+            <li>A video is <strong>chosen for you</strong> only when its channel matches the act's name, marked <strong>Channel matches</strong>. When none clearly does, nothing is chosen, so a namesake's video is never one click away: pick one yourself, or change the words in the search box and <strong>Search</strong> again</li>
             <li>Only videos their owner allows to be played on other websites are suggested, so a saved video will not turn into YouTube's "Video unavailable" panel on your public pages</li>
             <li>Click the <strong>play button</strong> on a suggestion to watch it right there, in the same player your visitors get</li>
-            <li>The closest match is <strong>preselected</strong>. Click another card to choose it instead, or click the selected card again to clear it</li>
-            <li><strong>Save Videos</strong> attaches your choice to that act's schedule, where it appears on their public page</li>
-            <li><strong>Skip</strong> takes the act off the list without attaching anything, so it stops coming back</li>
-            <li>Either way the act disappears from the list, and once the list is empty the tab says so</li>
+            <li><strong>Save</strong> attaches your choice to that act's schedule, where it plays on their public page and on every event page that lists them. <strong>Save all chosen</strong> at the top saves every act that has a choice in one go</li>
+            <li><strong>Skip</strong> takes the act off the list without attaching anything. Skipped acts are listed under <strong>Skipped</strong> at the foot of the tab, where <strong>Offer again</strong> brings one back</li>
         </ul>
 
         <p class="text-gray-600 dark:text-gray-300 mb-4">
@@ -408,7 +414,7 @@
 
         <div class="doc-callout doc-callout-info">
             <div class="doc-callout-title">What the search needs</div>
-            <p>The tab is for owners and admins; viewers do not see it. The search needs the site to have a Google API key with the YouTube Data API enabled; without one the tab reports that no videos were found.</p>
+            <p>The tab is for owners and admins; viewers do not see it. The search needs the site to have a Google API key with the YouTube Data API enabled; without one the tab says the search is not set up. YouTube allows each site a daily number of searches, so a result is kept for a week, and when the day's allowance is used up the tab says the search is not available and offers no Skip until it is back.</p>
         </div>
     </section>
 
@@ -769,6 +775,7 @@
             <li>The heading gives the total, and the line under it splits it into confirmed, awaiting confirmation and unsubscribed</li>
             <li>Each row has the person's <strong>name</strong> with their <strong>email address</strong> under it, a <strong>status</strong> and the <strong>date</strong> they signed up, ten rows to a page</li>
             <li>The status is <strong>Confirmed</strong>, <strong>Awaiting confirmation</strong> or <strong>Unsubscribed</strong>. Only confirmed addresses are ever emailed, and the tab says so while any are still waiting: they do not count as newsletter recipients until they click the link in the email sent to them</li>
+            <li>Somebody who has not confirmed after a day is sent <strong>one reminder</strong>, automatically, with the same link. There is never a second one, and nothing is sent to an address that has unsubscribed</li>
             <li>An <strong>Account</strong> badge beside a name means that person also has an account here, so the schedule is on their Following page and they can manage it themselves</li>
             <li>A <strong>Website</strong> badge means the person signed up through the form embedded on your website</li>
             <li><strong>Delete</strong>, for owners and admins, removes a subscriber after a confirmation. It removes them from both lists at once, so they stop receiving newsletters as well as the digest</li>
@@ -829,7 +836,7 @@
             Team
         </h2>
         <p class="text-gray-600 dark:text-gray-300 mb-4">
-            The <strong class="text-gray-900 dark:text-white">Team</strong> tab lists everyone who can get into this schedule's admin panel, one row a member, with their access level in the <strong class="text-gray-900 dark:text-white">Role</strong> column. Every schedule has exactly one owner: at first the person who created it, until ownership is <a href="#transfer-ownership" class="doc-link">transferred</a>.
+            The <strong class="text-gray-900 dark:text-white">Team</strong> tab lists everyone who can get into this schedule's admin panel, one row a member, with their access level in the <strong class="text-gray-900 dark:text-white">Role</strong> column. Every schedule has exactly one owner: at first the person who created it, until ownership is <a href="#transfer-ownership" class="doc-link">transferred</a>. For an overview, see <a href="{{ marketing_url('/features/team-scheduling') }}" class="doc-link">team scheduling</a>.
         </p>
 
         <x-doc-screenshot id="managing-schedules--team-tab" alt="Team tab: a line saying what admins and viewers can do, the Add Member button, and the owner's row with Transfer ownership" />

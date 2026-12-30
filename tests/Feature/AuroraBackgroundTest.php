@@ -80,7 +80,7 @@ class AuroraBackgroundTest extends TestCase
         $this->assertMatchesRegularExpression('/@media screen \{\s*:where\(html\.dark\) body \{ color: #ffffff !important; \}/', $html, 'white ink on screen only');
         // While the lights move the panels over them are not blurred again every frame.
         $this->assertStringContainsString('.gp-bg ~ * :is(.gk-panel,', $html);
-        $this->assertStringNotContainsString('.gp-bg ~ * :is(.gk-panel,', $this->page('/'.$role->subdomain.'?embed=true'), 'a still layer keeps the blur');
+        $this->assertStringNotContainsString('.gp-bg ~ * :is(.gk-panel,', $this->page('/'.$role->subdomain.'?embed=true&background=true'), 'a still layer keeps the blur');
         // Nothing to fetch: no picture, so no preload.
         $this->assertStringNotContainsString('rel="preload" as="image"', $html);
     }
@@ -95,7 +95,8 @@ class AuroraBackgroundTest extends TestCase
 
         Aurora::saveSettings($role, 'ember', null, 5, true);
         $this->assertStringContainsString('data-aurora-motion="on"', $this->page('/'.$role->subdomain));
-        $this->assertStringContainsString('data-aurora-motion="off"', $this->page('/'.$role->subdomain.'?embed=true'), 'an embed sits in somebody else\'s site');
+        $this->assertStringContainsString('data-aurora-motion="off"', $this->page('/'.$role->subdomain.'?embed=true&background=true'), 'an embed sits in somebody else\'s site');
+        $this->assertStringNotContainsString('data-aurora-motion=', $this->page('/'.$role->subdomain.'?embed=true'), 'and draws no lights unless its address asks');
         $this->assertStringContainsString('data-aurora-motion="off"', $this->page('/'.$role->subdomain.'?graphic=1'), 'a graphic is a picture');
 
         $html = $this->page('/'.$role->subdomain);
@@ -157,6 +158,17 @@ class AuroraBackgroundTest extends TestCase
         $this->save($owner, $role, ['description' => 'New words'])->assertSessionHasNoErrors();
         $this->assertSame('custom', $setting->fresh()->palette);
         $this->assertTrue($setting->fresh()->motion);
+    }
+
+    public function test_a_new_schedule_keeps_the_aurora_its_form_posted(): void
+    {
+        $this->actingAs($this->createOwner())->post(route('role.store'), [
+            'type' => 'talent', 'name' => 'Dusk Room', 'email' => 'dusk@gmail.com', 'timezone' => 'UTC', 'language_code' => 'en', 'background' => 'aurora',
+            'aurora_submitted' => 1, 'aurora_palette' => 'dusk', 'aurora_seed' => 4321, 'aurora_motion' => 1,
+        ])->assertSessionHasNoErrors();
+
+        $setting = AuroraSetting::where('role_id', Role::where('name', 'Dusk Room')->value('id'))->firstOrFail();
+        $this->assertSame(['dusk', 4321, true], [$setting->palette, $setting->seed, $setting->motion]);
     }
 
     public function test_the_form_refuses_what_aurora_cannot_hold(): void

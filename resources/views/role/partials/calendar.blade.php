@@ -153,6 +153,7 @@
                 'venue_name' => $venueName,
                 'venue_dir' => content_dir_for_language($venueName, $event->venue?->language_code ?: $dirLang),
                 'venue_subdomain' => $event->venue?->subdomain ?: null,
+                ...\App\Queries\Events\GuestCalendarEvents::venueCityFields($event, $displayLang),
                 'is_free' => (new \App\Services\Ticketing\EventSelling($event))->isFree(),
                 'starts_at' => $event->starts_at,
                 'days_of_week' => $event->days_of_week,
@@ -304,8 +305,15 @@
     // arrived with them and pushed the list down. Its room is kept while they load when the
     // schedule has sub-schedules or events in more than one category (past ones included: a
     // row that then turns out empty moves up once, which is rarer than one that appears).
-    $expectChips = $guestRows && ! $guestEmbed && isset($role) && $role->exists && (
+    // A list that opens on events on more than one day has its Dates pill there too
+    // (role/partials/quick-pills), told by the upcoming rows the page already has.
+    //
+    // An embed has the row where its address asks for it (?filters=true, the Embed dialog's
+    // switch): a site's own calendar gained nothing it was not given.
+    $guestPills = $guestRows && (! $guestEmbed || request()->boolean('filters'));
+    $expectChips = $guestPills && isset($role) && $role->exists && (
         count($groupsForVue) > 1
+        || (! $guestEmbed && $initialView === 'list' && isset($upcoming) && count($upcoming) > 1)
         || $role->events()->whereNotNull('events.category_id')->distinct()->limit(2)->pluck('events.category_id')->count() > 1
     );
 
@@ -387,6 +395,29 @@
         }
     }
     $initialCustomFilters = (object) $initialCustomFilters;
+
+    // ?city=, the City filter of a shared link ("what's on in Manchester"), the guest page's and
+    // an embed's alike: its key, as the payload keys an event (GuestCalendarEvents::cityKey()),
+    // and the spelling it came in, which labels it until an event in that city is loaded.
+    $cityParam = is_string(request()->query('city')) ? mb_scrub(mb_substr(request()->query('city'), 0, 255), 'UTF-8') : '';
+    $initialCity = \App\Queries\Events\GuestCalendarEvents::cityKey($cityParam);
+    $initialCityLabel = $initialCity === '' ? '' : trim(preg_replace('/\s+/u', ' ', $cityParam) ?? '');
+
+    // ?when= (a button of the When filter, worked out again from today by the page) or
+    // ?start=&end= (days picked), the list's dates in a shared link. Only a real day passes.
+    // Never ?from=, which is the curator a visitor came from (came-from header); a ?from= that
+    // is a day is an address written before the dates had names of their own, read as one.
+    $dayParam = function (string $name) {
+        $value = request()->query($name);
+
+        return is_string($value) && preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $value, $m) && checkdate((int) $m[2], (int) $m[3], (int) $m[1]) ? $value : '';
+    };
+    $datesByOldNames = request()->query('start') === null && $dayParam('from') !== '';
+    $initialDates = [
+        'when' => in_array(request()->query('when'), ['today', 'tomorrow', 'weekend', 'week', 'month'], true) ? request()->query('when') : '',
+        'from' => $dayParam($datesByOldNames ? 'from' : 'start'),
+        'to' => $dayParam($datesByOldNames ? 'to' : 'end'),
+    ];
     $initialCustomFilterLabels = (object) $initialCustomFilterLabels;
     $searchableCustomFields = (object) $searchableCustomFields;
 
@@ -406,6 +437,9 @@
         'schedule' => $label('schedule'),
         'category' => $label('category'),
         'venue' => $label('venue'),
+        // The City filter's words are the app's own: the owner's custom labels do not name it.
+        'city' => __('messages.city'),
+        'all_cities' => __('messages.all_cities'),
         'free_entry' => $label('free_entry'),
         'online' => $label('online'),
         'remove' => __('messages.remove'),
@@ -427,7 +461,9 @@
 <div style="--es-accent: {{ $accentColor }}; --es-contrast: {{ $contrastColor }}; --es-date-month: {{ $dateMonthColorLight }}; --es-date-month-dark: {{ $dateMonthColorDark }}">
 
 @if (! request()->graphic)
-<header class="{{ rtl_class($role ?? null, 'rtl', '', $ownPage) }}"
+{{-- An embed's header holds the month's name and buttons, which a narrow frame puts away: with
+     nothing in it, it was a gap above the first event. --}}
+<header class="{{ rtl_class($role ?? null, 'rtl', '', $ownPage) }}{{ $guestEmbed ? ' hidden md:block' : '' }}"
     @if ($route == 'guest')
         :class="currentView === 'list' ? 'pt-0 pb-0' : 'pt-2 pb-4'"
     @else
@@ -435,7 +471,7 @@
     @endif
 >
     {{-- Main container: Stacks content on mobile, aligns in a row on desktop. --}}
-    <div class="flex flex-col md:flex-row md:flex-wrap {{ $guestRows && ! $guestEmbed ? 'md:items-start' : 'md:items-center' }} md:justify-between gap-4">
+    <div class="flex flex-col md:flex-row md:flex-wrap {{ $guestPills ? 'md:items-start' : 'md:items-center' }} md:justify-between gap-4">
 
         {{-- Month and Year Title: Always visible and positioned first (hidden in list view).
 
@@ -449,7 +485,7 @@
              The #month-year-title id is unchanged; it is a documented custom-CSS hook
              (marketing/custom-css.blade.php) and show-guest.blade.php targets it by id. --}}
         @php $calendarHeadingTag = ($calendarHeadingTag ?? 'h2') === 'h1' ? 'h1' : 'h2'; @endphp
-        <{{ $calendarHeadingTag }} id="month-year-title" v-show="currentView === 'calendar'" class="{{ $route === 'guest' ? 'text-2xl font-semibold' : 'text-[1.375rem] font-bold tracking-[-0.02em]' }} leading-6 flex-shrink-0 {{ $guestRows && ! $guestEmbed ? 'gk-month-name' : '' }} {{ ($tab ?? '') == 'availability' ? '' : 'hidden md:block' }} text-gray-900 dark:text-gray-100" {!! ($eventLayout ?? 'calendar') === 'list' ? 'style="display:none"' : '' !!}>
+        <{{ $calendarHeadingTag }} id="month-year-title" v-show="currentView === 'calendar'" class="{{ $route === 'guest' ? 'text-2xl font-semibold' : 'text-[1.375rem] font-bold tracking-[-0.02em]' }} leading-6 flex-shrink-0 {{ $guestPills ? 'gk-month-name' : '' }} {{ ($tab ?? '') == 'availability' ? '' : 'hidden md:block' }} text-gray-900 dark:text-gray-100" {!! ($eventLayout ?? 'calendar') === 'list' ? 'style="display:none"' : '' !!}>
             @if ($route === 'guest' && !request()->graphic)
             <time :datetime="monthYearDatetime" v-text="monthYearLabel"></time>
             @else
@@ -457,7 +493,7 @@
             @endif
         </{{ $calendarHeadingTag }}>
 
-        @if ($guestRows && ! $guestEmbed)
+        @if ($guestPills)
         {{-- The quick filters beside the month's name, from a tablet up and in the month only.
              Above the active-filter row below the header, so what can be picked comes before
              what is picked. --}}
@@ -628,7 +664,7 @@
 </header>
 @endif
 
-@if ($guestRows && ! $guestEmbed)
+@if ($guestPills)
 {{-- The quick filters for a phone and for the list, above the active-filter row: what can be
      picked comes before what is picked. The month on a wider screen has its own copy in the
      header, beside the month's name (gk-pills-desk-off hides this one there). --}}
@@ -639,7 +675,7 @@
      schedule's sub-schedules are known at once, and the events can arrive before the list has
      finished loading), or the page drew both rows for a moment. Hidden on a laptop where the
      month opens, as the row it stands for is (gk-pills-desk-off). --}}
-<div v-if="isLoadingEvents && quickChips.length <= 1" class="gk-pills gk-pills-wait {{ $initialView === 'calendar' ? 'gk-pills-desk-off' : '' }}" aria-hidden="true">
+<div v-if="isLoadingEvents && quickChips.length <= 1 && !menuPillsShown" class="gk-pills gk-pills-wait {{ $initialView === 'calendar' ? 'gk-pills-desk-off' : '' }}" aria-hidden="true">
     @for ($p = 0; $p < 4; $p++)<span class="gk-pill"></span>@endfor
 </div>
 @endif
@@ -736,7 +772,7 @@
         {{-- The month grid has nothing for the active filters. Offers the two ways out that keep
              them: the list (every upcoming event, not just this month) and the next month. --}}
         <div v-cloak v-if="!isLoadingEvents && !loadFailed && narrowingFilterCount > 0 && monthMatchCount === 0"
-             class="{{ ($guestRows && ! $guestEmbed) ? 'flex' : 'hidden md:flex' }} mb-4 flex-wrap items-center justify-between gap-3 rounded-xl bg-white/95 dark:bg-gray-900/95 border border-gray-200 dark:border-gray-700 px-4 py-3">
+             class="{{ $guestRows ? 'flex' : 'hidden md:flex' }} mb-4 flex-wrap items-center justify-between gap-3 rounded-xl bg-white/95 dark:bg-gray-900/95 border border-gray-200 dark:border-gray-700 px-4 py-3">
             <span v-pre class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ $label('no_events_found') }}</span>
             @if ($route === 'guest' && ! (isset($embed) && $embed))
             <div class="flex items-center gap-2">
@@ -858,12 +894,13 @@
              this one, and a series as far ahead as the grid shows it; and the filters count
              the same month it draws (filterScopeIsMonth).
 
-             An embed in a narrow frame is not a phone: it keeps what it always had there, every
-             upcoming event day by day with no month to page through, now as rows.
+             An embed in a narrow frame has it too: it was every upcoming event day by day there,
+             so a site that asked for the calendar got a list (until 2026-12). In an embed a
+             picked day is shown alone, right under the line (phoneGroups()): a frame fitted to
+             its calendar has nothing to scroll.
 
              v-if, so a laptop and the list view do not carry these rows as well. --}}
         <div v-if="isNarrow && currentView === 'calendar' && !isLoadingEvents" v-cloak class="gk-list" data-phone-month>
-            @if (! $guestEmbed)
             <div class="gk-panel gk-month bg-white/95 dark:bg-gray-900/95 backdrop-blur-sm">
                 <button v-if="phoneDay" type="button" class="gk-month-fold" ref="phoneFold" @click="unfoldPhoneMonth" aria-expanded="false">
                     <span v-text="formatDateHeader(phoneDay)"></span><span>{{ __('messages.calendar') }}</span>
@@ -895,8 +932,7 @@
                     </div>
                 </template>
             </div>
-            <button v-if="phoneHasEarlierDays && !phoneShowPast" type="button" class="gk-month-earlier" @click="phoneShowPast = true">{{ $label('show_past_events') }}</button>
-            @endif
+            <button v-if="phoneHasEarlierDays && !phoneShowPast && !(embed && phoneDay)" type="button" class="gk-month-earlier" @click="phoneShowPast = true">{{ $label('show_past_events') }}</button>
             <div v-if="phoneGroups.length" class="gk-days{{ $listImageClass ? ' '.$listImageClass : '' }}" :data-list-anim="activeListAnimation !== 'none' ? activeListAnimation : null" :data-list-rtl="isRtl ? '' : null" style="--es-accent: {{ $accentColor }}">
                 <section v-for="group in phoneGroups" :key="'pm-' + group.date" :id="'gk-day-' + group.date" class="gk-day" :class="{ 'gk-day-past': group.past }">
                     <div class="gk-panel gk-dayhead">
@@ -912,18 +948,11 @@
             </div>
             {{-- Nothing on in THIS month is not an empty schedule: say which, and offer the next.
                  (With a filter on, the notice above the month says so and offers the ways out.) --}}
-            <div v-else-if="!isLoadingEvents && !loadFailed && (!phoneMonth || narrowingFilterCount === 0)" class="gk-panel gk-pad gk-month-none bg-white/95 dark:bg-gray-900/95 backdrop-blur-sm">
-                @if ($guestEmbed)
-                <span v-pre>{{ $label('no_scheduled_events') }}</span>
-                @else
+            <div v-else-if="!isLoadingEvents && !loadFailed && narrowingFilterCount === 0" class="gk-panel gk-pad gk-month-none bg-white/95 dark:bg-gray-900/95 backdrop-blur-sm">
                 <span>{{ __('messages.no_events') }}</span>
                 <button type="button" class="gk-pill" @click="navigateMonth(1)">{{ __('messages.next_month') }}</button>
-                @endif
             </div>
-            @if ($guestEmbed)
-            {{-- The embed's agenda is a cut of every upcoming day, so it has a way on. --}}
-            @include('role/partials/list-more')
-            @endif
+            <button v-if="embedMonthHasMore" type="button" class="gk-month-earlier" data-embed-month-more @click="embedMonthRows += 24"><span v-pre>{{ $label('show_more') }}</span></button>
         </div>
         @else
         <div v-show="currentView === 'calendar' && !isLoadingEvents" v-cloak class="md:hidden">
@@ -933,8 +962,10 @@
                 </button>
                 <div id="mobileEventsList" :data-list-anim="activeListAnimation !== 'none' ? activeListAnimation : null" :data-list-rtl="isRtl ? '' : null" style="--es-accent: {{ $accentColor }}" class="space-y-6">
                     <template v-for="(group, groupIndex) in eventsGroupedByDate" :key="'date-' + group.date">
-                        {{-- Date Header --}}
-                        <div class="sticky top-0 z-10 {{ $stickyBleedClass }} bg-white/95 backdrop-blur-sm dark:bg-gray-900/95"
+                        {{-- Date Header. No backdrop-blur here, on the cards below or on the list
+                             view's: a blur on every date and every event (95% opaque, so it was all
+                             but invisible) made a phone scroll a long schedule slowly in Firefox. --}}
+                        <div class="sticky top-0 z-10 {{ $stickyBleedClass }} bg-white/95 dark:bg-gray-900/95"
                             :class="isPastEvent(group.date) ? 'past-event hidden' : ''">
                             <div class="pb-5 pt-3 px-4 flex items-center gap-4">
                                 <div class="flex-1 h-px bg-gray-200 dark:bg-gray-600"></div>
@@ -949,7 +980,7 @@
                                      v-list-reveal:a="event.uniqueKey"
                                      @click="navigateToEvent(event, $event)"
                                      class="block cursor-pointer">
-                                    <div class="event-item bg-white/95 dark:bg-gray-900/95 backdrop-blur-sm rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 overflow-hidden transition-all duration-200 hover:shadow-lg hover:bg-gray-50/95 dark:hover:bg-gray-800/95"
+                                    <div class="event-item bg-white/95 dark:bg-gray-900/95 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 overflow-hidden transition-all duration-200 hover:shadow-lg hover:bg-gray-50/95 dark:hover:bg-gray-800/95"
                                         :class="isEventPast(event) ? 'past-event hidden' : ''">
                                         <div class="flex" :class="isRtl ? 'flex-row-reverse' : ''">
                                             @include('role/partials/mobile-event-card')
@@ -1086,7 +1117,7 @@
                              class="flex items-center gap-4"
                              role="heading" aria-level="2">
                             <div class="flex-1 h-px bg-gray-200 dark:bg-gray-600"></div>
-                            <div class="rounded-xl bg-white/95 dark:bg-gray-900/95 backdrop-blur-sm px-5 py-2.5 text-center" {{ rtl_class($role ?? null, 'dir=rtl', '', $ownPage) }}>
+                            <div class="rounded-xl bg-white/95 dark:bg-gray-900/95 px-5 py-2.5 text-center" {{ rtl_class($role ?? null, 'dir=rtl', '', $ownPage) }}>
                                 @if ($guestRows)
                                 <span v-if="dayWord(group.date)" class="me-2 text-sm font-bold uppercase tracking-wide text-gray-500 dark:text-gray-400" v-text="dayWord(group.date)"></span>
                                 @endif
@@ -1100,7 +1131,7 @@
                         {{-- Cards for this date --}}
                         <template v-for="event in group.events" :key="'list-d-' + event.uniqueKey">
                     <div v-list-reveal:d="event.uniqueKey" @click="navigateToEvent(event, $event)" class="block cursor-pointer">
-                        <div class="rounded-2xl shadow-sm overflow-hidden transition-all duration-200 hover:shadow-lg hover:-translate-y-0.5 bg-white/95 dark:bg-gray-900/95 backdrop-blur-sm">
+                        <div class="rounded-2xl shadow-sm overflow-hidden transition-all duration-200 hover:shadow-lg hover:-translate-y-0.5 bg-white/95 dark:bg-gray-900/95">
                             {{-- Side-by-side layout when flyer image exists --}}
                             <template v-if="event.flyer_url">
                                 <div class="flex flex-col md:flex-row" :class="isRtl ? 'md:flex-row-reverse' : ''">
@@ -1193,7 +1224,8 @@
                                             </div>
                                             <div class="flex flex-col">
                                                 <span class="text-lg font-semibold text-gray-900 dark:text-white">
-                                                    <span v-if="event.ticket_price == 0 && !event.ticket_price_label">{{ $label('free_entry') }}</span>
+                                                    <span v-if="event.sold_out_elsewhere">{{ __('messages.sold_out') }}</span>
+                                                    <span v-else-if="event.ticket_price == 0 && !event.ticket_price_label">{{ $label('free_entry') }}</span>
                                                     <span v-else v-text="event.ticket_price_label || formatPrice(event.ticket_price, event.ticket_currency_code)"></span>
                                                 </span>
                                                 <span v-if="event.coupon_code || event.coupon_discount_label" class="text-sm text-gray-500 dark:text-gray-400"><span v-if="event.coupon_code">{{ __('messages.coupon_code') }}: <bdi v-text="event.coupon_code"></bdi></span><span v-if="event.coupon_code && event.coupon_discount_label"> &bull; </span><bdi v-if="event.coupon_discount_label" v-text="event.coupon_discount_label"></bdi></span>
@@ -1565,7 +1597,8 @@
                                         </div>
                                         <div class="flex flex-col">
                                             <span class="text-lg font-semibold text-gray-900 dark:text-white">
-                                                <span v-if="event.ticket_price == 0 && !event.ticket_price_label">{{ $label('free_entry') }}</span>
+                                                <span v-if="event.sold_out_elsewhere">{{ __('messages.sold_out') }}</span>
+                                                    <span v-else-if="event.ticket_price == 0 && !event.ticket_price_label">{{ $label('free_entry') }}</span>
                                                 <span v-else v-text="event.ticket_price_label || formatPrice(event.ticket_price, event.ticket_currency_code)"></span>
                                             </span>
                                             <span v-if="event.coupon_code || event.coupon_discount_label" class="text-sm text-gray-500 dark:text-gray-400"><span v-if="event.coupon_code">{{ __('messages.coupon_code') }}: <bdi v-text="event.coupon_code"></bdi></span><span v-if="event.coupon_code && event.coupon_discount_label"> &bull; </span><bdi v-if="event.coupon_discount_label" v-text="event.coupon_discount_label"></bdi></span>
@@ -2166,6 +2199,8 @@
             </div>
         </div>
 
+        @include('role/partials/filter-city', ['cityId' => 'm'])
+
         {{-- Venue Filter --}}
         <div v-if="uniqueVenues.length > 1" class="px-6 py-4 border-b border-gray-100 dark:border-gray-700">
             <label for="filter-venue-m" class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">{{ $label('venue') }}</label>
@@ -2331,6 +2366,8 @@
                 </div>
             </div>
 
+            @include('role/partials/filter-city', ['cityId' => 'd'])
+
             {{-- Venue Filter --}}
             <div v-if="uniqueVenues.length > 1" class="px-6 py-4 border-b border-gray-100 dark:border-gray-700">
                 <label for="filter-venue-d" class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">{{ $label('venue') }}</label>
@@ -2459,7 +2496,7 @@ window.ScheduleCalendarConfig = {
     embedDark: @json(in_array(request()->query('dark'), ['true', 'false'], true) ? request()->query('dark') : null),
     layoutFromUrl: @json(requested_event_layout()),
     directRegistration: {{ isset($role) && $role->direct_registration ? 'true' : 'false' }},
-    isRtl: {{ $ownPage ? (auth()->check() && auth()->user()->isRtl() ? 'true' : 'false') : (isset($role) && $role->isRtl() ? 'true' : 'false') }},
+    isRtl: {{ $ownPage ? (viewer_is_rtl() ? 'true' : 'false') : (isset($role) && $role->isRtl() ? 'true' : 'false') }},
     languageCode: '{{ $ownPage && auth()->check() ? app()->getLocale() : (isset($role) ? $role->displayLanguageCode() : 'en') }}',
     // A curator's guest list sends a visitor to a venue's or a performer's page with ?from=, so
     // that page offers the way back (App\Services\GuestPages\GuestHeader::cameFrom()).
@@ -2467,7 +2504,7 @@ window.ScheduleCalendarConfig = {
     carryLang: @json(! $ownPage && isset($role) && (new \App\Services\Schedules\ScheduleUrls($role))->langQuerySuffix($role->displayLanguageCode()) !== '' ? $role->displayLanguageCode() : ''),
     userTimezone: '{{ $calendarTimezone }}',
     dayEventCounts: @json(collect(range(1, 60))->mapWithKeys(fn ($n) => [$n => trans_choice('messages.day_event_count', $n, ['count' => $n])])),
-    phoneMonth: @json($guestRows && ! $guestEmbed),
+    phoneMonth: @json($guestRows),
     currentView: '{{ $eventLayout ?? "calendar" }}',
     pastEvents: @json($pastEventsForVue ?? []),
     hasMorePastEvents: {{ isset($hasMorePastEvents) && $hasMorePastEvents ? 'true' : 'false' }},
@@ -2480,13 +2517,17 @@ window.ScheduleCalendarConfig = {
     filterCustomFields: @json($filterCustomFields),
     searchableCustomFields: @json($searchableCustomFields),
     selectedCustomFields: @json($initialCustomFilters),
+    selectedCity: @json($initialCity),
+    initialCityLabel: @json($initialCityLabel),
     initialCustomFilterLabels: @json($initialCustomFilterLabels),
     filterShareBaseUrl: @json($filterShareBaseUrl),
     filterParamMaxLength: {{ \App\Services\CustomFields\CustomFieldUtils::FILTER_PARAM_MAX_LENGTH }},
     filterChipLabels: @json($filterChipLabels),
     // The When filter's weekend, by the schedule's own language (setDatePreset()).
     weekendDays: @json($weekendDaysForVue),
-    dateLabels: @json(['any_time' => __('messages.any_time'), 'today' => __('messages.today'), 'tomorrow' => __('messages.tomorrow'), 'this_weekend' => __('messages.this_weekend'), 'next_7_days' => __('messages.next_7_days'), 'choose_dates' => __('messages.choose_dates')]),
+    dateLabels: @json(['any_time' => __('messages.any_time'), 'today' => __('messages.today'), 'tomorrow' => __('messages.tomorrow'), 'this_weekend' => __('messages.this_weekend'), 'next_7_days' => __('messages.next_7_days'), 'this_month' => __('messages.this_month'), 'choose_dates' => __('messages.choose_dates'), 'all_of_month' => __('messages.all_of_month'), 'dates_pill' => __('messages.dates_pill')]),
+    // ?when= or ?start=&end= (applyDates()).
+    initialDates: @json($initialDates),
     eventsLabel: @json($label('events')),
     pageMonth: {{ $month }},
     pageYear: {{ $year }},
@@ -2519,55 +2560,4 @@ window.ScheduleCalendarConfig = {
 
 </div>
 
-{{-- After #calendar-app, not inside it. The calendar's app mounts once the page is parsed
-     (resources/js/pages/schedule-calendar.js, F3), so a list inside the element would be part
-     of the template Vue compiles and draws, and its event names would be on the page as text
-     next to the filtered list (CustomFieldFilterTest saw them). When the script was inline it
-     mounted before the parser reached this block, which was never compiled.
-
-     v-pre stays all the same, the guard if this ever moves back inside: a browser
-     with scripting on parses <noscript> as raw text and serializes it back verbatim into
-     innerHTML - which is exactly what Vue's runtime compiler is handed. Vue does not treat
-     <noscript> as raw text, so every mustache in here is compiled as a template expression, and
-     Blade's {{ }} escaping does not help: it escapes HTML entities and leaves "{" and "}" alone.
-     Event names, venue names and descriptions are all written by somebody else - on a curator
-     they come from the source schedules, and venues are invented by calendar sync - so without
-     this an event named "{{ constructor... }}" runs as JavaScript on the schedule's public page.
-     CSP unsafe-eval is on by design (Vue template compilation), so it does not block this.
-
-     The list is UpcomingEvents::upcomingForGuest(): the schedule's next 50 public events, each dated by
-     the occurrence it next happens on - the same list its title and description read. It used to
-     be the whole month's grid plus every recurring series ever created, with a heavy eager load
-     per row, on every schedule page for a list only a crawler reads. --}}
-<noscript v-pre>
-    @if (! empty($upcoming) && $upcoming->isNotEmpty())
-    @php $noscriptLang = isset($role) ? $role->displayLanguageCode() : 'en'; @endphp
-    <ul>
-        @foreach ($upcoming as $noscriptItem)
-        @php
-            $noscriptEvent = $noscriptItem['event'];
-            $noscriptName = $noscriptEvent->nameInLanguage($noscriptLang, $role ?? null);
-            $noscriptShort = $noscriptEvent->shortDescriptionInLanguage($noscriptLang, $role ?? null);
-            $noscriptDirLang = $noscriptEvent->creatorRole?->language_code ?: $noscriptLang;
-            $noscriptVenue = $noscriptEvent->getVenueDisplayName(true, $noscriptLang);
-        @endphp
-        {{-- Undated: a series is one page (its canonical), and getGuestUrl() would link it at its
-             first date, which may no longer be an occurrence and then only redirects here. --}}
-        <li style="margin-bottom: 1rem;">
-            <a href="{{ (new \App\Services\Events\EventUrls($noscriptEvent))->getUndatedGuestUrl($role?->subdomain ?? $noscriptEvent->roles->first()?->subdomain) }}{{ isset($role) ? (new \App\Services\Schedules\ScheduleUrls($role))->langQuerySuffix($noscriptLang) : '' }}">
-                <strong dir="{{ content_dir_for_language($noscriptName, $noscriptDirLang) }}">{{ $noscriptName }}</strong>
-            </a>
-            <br>
-            {{ $noscriptEvent->localStartsAt(true, $noscriptItem['date']) }}
-            @if ($noscriptVenue)
-                - <span dir="{{ content_dir_for_language($noscriptVenue, $noscriptEvent->venue?->language_code ?: $noscriptDirLang) }}">{{ $noscriptVenue }}</span>
-            @endif
-            @if ($noscriptShort)
-                <br>
-                <span dir="{{ content_dir_for_language($noscriptShort, $noscriptDirLang) }}">{{ Str::limit($noscriptShort, 100) }}</span>
-            @endif
-        </li>
-        @endforeach
-    </ul>
-    @endif
-</noscript>
+@include('role.partials.plain-list')

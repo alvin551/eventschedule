@@ -53,7 +53,7 @@ class MarketingPriceTest extends TestCase
     private const ALLOWED = [
         'boost.blade.php' => [
             "'Three landed', '\$50'",
-            'es-launch-ink font-bold">$15.00',
+            'hp-ink font-bold">$15.00',
         ],
         'docs/boost.blade.php' => [
             'The budget starts at the site minimum, $5 by default',
@@ -96,12 +96,6 @@ class MarketingPriceTest extends TestCase
         ],
         'for-restaurants.blade.php' => [
             '${{ $sitting[\'price\'] }}',
-        ],
-        'pricing.blade.php' => [
-            '/month + Stripe, 0% platform fee',
-            'number_format($calcEb, 2)',
-            'number_format($calcEs, 2)',
-            'number_format($calcSave, 2)',
         ],
     ];
 
@@ -542,7 +536,7 @@ class MarketingPriceTest extends TestCase
         // the layout's one node, SeoUtils::softwareApplication(), which every one of these
         // renders - so this also holds that node to the configured amounts.
         $expectations = [
-            'marketing.pricing' => '77',
+            'marketing.daylight.pricing' => '77',
             'marketing.gift-cards' => '77',
             'marketing.white-label' => '77',
             'marketing.custom-domain' => '88',

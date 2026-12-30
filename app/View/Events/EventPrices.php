@@ -5,6 +5,7 @@ namespace App\View\Events;
 use App\Models\Event;
 use App\Queries\Events\EventStock;
 use App\Services\Graphics\EventTextGenerator;
+use App\Services\Ticketing\ElsewhereSaleState;
 use App\Services\Ticketing\EventSelling;
 use App\Utils\MoneyUtils;
 use Carbon\Carbon;
@@ -116,9 +117,11 @@ final class EventPrices
      * The words of a price line for every wording but 'free', which each place says in its own
      * words (the owner's "Free entry" label, or "Free"). $range: a place with room (the event
      * page, a newsletter) says paid prices that differ as "lei 250 - lei 280"; a narrow chip
-     * says "From lei 250". In a right-to-left language each amount is isolated, or the two
-     * left-to-right amounts pull the hyphen between them into one run and the higher price
-     * reads first.
+     * says "From lei 250". In a right-to-left language a single amount is isolated, so it keeps
+     * its own order inside the sentence; a range of two prices is ONE left-to-right isolate,
+     * because Hebrew and Arabic write a range of numbers left to right ("₪60 - ₪80", the lower
+     * on the left). Isolating each amount on its own set the two out right to left, so the
+     * lower price sat on the right, which a Hebrew-speaking curator reported (2026-12).
      */
     public static function priceText(string $says, float $min, float $max, ?string $currency, bool $range): ?string
     {
@@ -132,21 +135,39 @@ final class EventPrices
             'free' => null,
             'free_range' => __('messages.price_free_to', ['max' => $amount($max)]),
             'from' => $range
-                ? __('messages.price_range', ['min' => $amount($min), 'max' => $amount($max)])
+                ? self::priceRange($min, $max, $currency)
                 : __('messages.price_from', ['price' => MoneyUtils::format($min, $currency)]),
+            // A starting price with no known top ("Starting price" under Tickets elsewhere).
+            'from_open' => __('messages.price_from', ['price' => $amount($min)]),
             default => MoneyUtils::format($min, $currency),
         };
     }
 
     /**
+     * "₪60 - ₪80". Written left to right in every language: in a right-to-left one the whole
+     * range is one left-to-right isolate (LRI ... PDI), so the lower price stays on the left
+     * and the range never reorders the sentence around it. See priceText().
+     */
+    public static function priceRange(float $min, float $max, ?string $currency): string
+    {
+        $text = __('messages.price_range', [
+            'min' => MoneyUtils::format($min, $currency),
+            'max' => MoneyUtils::format($max, $currency),
+        ]);
+
+        return is_rtl() ? "\u{2066}".$text."\u{2069}" : $text;
+    }
+
+    /**
      * The price an owner typed under "Tickets elsewhere", worded by the same rule as tickets sold
      * here (priceWording()): one price, or a range when a top above it was typed
-     * (App\Services\Ticketing\ElsewherePrice). Null where no price was typed. WHERE it is
+     * (App\Services\Ticketing\ElsewherePrice), or 'from_open' for a price marked "Starting price"
+     * with no top ("From ₪60" everywhere). Null where no price was typed. WHERE it is
      * shown (a link to the other site, not sign-up, not beside tickets sold here) is each
      * caller's own gate, as it always was: a list falls back on it for an event whose plan
      * cannot sell the tickets it has.
      *
-     * @return array{says: string, min: float, max: float, currency: ?string, range: bool}|null
+     * @return array{says: string, min: float, max: float, currency: ?string, range: bool, open: bool}|null
      */
     public function elsewherePrice(): ?array
     {
@@ -157,13 +178,17 @@ final class EventPrices
         $min = (float) $this->event->ticket_price;
         $top = $this->event->ticket_price_max;
         $max = $top !== null && (float) $top > $min ? (float) $top : $min;
+        // "Starting price": the lowest price and no known top. A typed top wins (settle() drops the
+        // flag beside one), and a free price is never "From".
+        $open = $max === $min && $min > 0 && (bool) $this->event->ticket_price_from;
 
         return [
-            'says' => self::priceWording($min, $max),
+            'says' => $open ? 'from_open' : self::priceWording($min, $max),
             'min' => $min,
             'max' => $max,
             'currency' => $this->event->ticket_currency_code,
             'range' => $max > $min,
+            'open' => $open,
         ];
     }
 
@@ -181,11 +206,13 @@ final class EventPrices
     /**
      * The "Tickets elsewhere" price as a list's card, row and month read it: `ticket_price`, the
      * lowest (which decides Free entry and the row's button, as it always has), and
-     * `ticket_price_label`, the words of a RANGE in the chip's narrow style ("From ₪60",
-     * "Free - ₪80"), null for one price, which the list's script formats itself. The same two
+     * `ticket_price_label`, the words of a RANGE or a starting price in the chip's narrow style
+     * ("From ₪60", "Free - ₪80"), null for one price, which the list's script formats itself. The same two
      * fields in every builder of a card (CalendarDataTrait and role/partials/calendar).
+     * `sold_out_elsewhere`: its organizer says the other site has sold out (ElsewhereSaleState),
+     * which the list says as it says Sold out for tickets sold here (rowSoldOut()).
      *
-     * @return array{ticket_price: mixed, ticket_price_label: ?string}
+     * @return array{ticket_price: mixed, ticket_price_label: ?string, sold_out_elsewhere: bool}
      */
     public function elsewhereCardFields(): array
     {
@@ -193,9 +220,10 @@ final class EventPrices
 
         return [
             'ticket_price' => $this->event->ticket_price,
-            'ticket_price_label' => $price && $price['range']
+            'ticket_price_label' => $price && ($price['range'] || $price['open'])
                 ? self::priceText($price['says'], $price['min'], $price['max'], $price['currency'], false)
                 : null,
+            'sold_out_elsewhere' => (new EventSelling($this->event))->elsewhereSaleState() === ElsewhereSaleState::SOLD_OUT,
         ];
     }
 

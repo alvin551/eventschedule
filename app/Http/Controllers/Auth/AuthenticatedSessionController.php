@@ -2,12 +2,15 @@
 
 namespace App\Http\Controllers\Auth;
 
+use App\Actions\Accounts\DismissFollowConsent;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Auth\LoginRequest;
+use App\Http\Sessions\WaitingSocialLink;
 use App\Models\User;
 use App\Services\Accounts\AccountClaims;
 use App\Services\Accounts\SocialLoginUtils;
 use App\Services\Admin\AuditService;
+use App\Support\LastSignInMethod;
 use App\Utils\HoneypotUtils;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -34,7 +37,7 @@ class AuthenticatedSessionController extends Controller
         // register->Google path never passes through here, so its choice is preserved. The name
         // typed into a marketing page's claim box goes too, for the same reason: it would
         // otherwise name that later account's first schedule.
-        session()->forget(['signup_role_type', 'signup_schedule_name', 'signup_arrival_intent', 'signup_vendor_map']);
+        session()->forget(['signup_role_type', 'signup_schedule_name', 'signup_schedule_look', 'signup_schedule_design', 'signup_arrival_intent', 'signup_vendor_map']);
 
         restore_pending_action();
 
@@ -88,15 +91,15 @@ class AuthenticatedSessionController extends Controller
 
         $request->session()->regenerate();
 
-        if ($request->session()->pull('pending_follow_consent_dismissed') && ! $user->follow_consent_dismissed) {
-            $user->update(['follow_consent_dismissed' => true]);
+        if ($request->session()->pull('pending_follow_consent_dismissed')) {
+            app(DismissFollowConsent::class)->handle($user);
         }
 
-        SocialLoginUtils::rememberMethod('password');
+        LastSignInMethod::remember('password');
 
         // "Continue with Facebook" found this account by email and sent its owner here to prove
         // they hold it; signing in completes the link.
-        $linked = SocialLoginUtils::consumePendingLink($user);
+        $linked = SocialLoginUtils::linkPending($user, WaitingSocialLink::pull());
         $redirect = redirect()->intended(route('home', absolute: false));
 
         return $linked ? $redirect->with('message', $linked) : $redirect;

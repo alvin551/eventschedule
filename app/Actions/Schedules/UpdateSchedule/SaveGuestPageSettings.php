@@ -9,6 +9,7 @@ use App\Models\GuestPageSetting;
 use App\Models\Role;
 use App\Models\TicketReminderSetting;
 use App\Services\GuestPages\Aurora;
+use App\Services\GuestPages\PageDesign;
 use App\Services\Venues\VenueMap;
 
 /**
@@ -27,7 +28,7 @@ final class SaveGuestPageSettings
         // Background row (aurora_submitted), and after the header pictures (UpdateSchedule saves them first), so Match header
         // samples the header this save leaves the schedule with.
         if ($input->auroraSubmitted) {
-            Aurora::saveFromRequest($role, $input->form);
+            Aurora::saveFromForm($role, $input->form);
         }
 
         // What the guest page shows (guest_page_settings), beside the schedule for the reason
@@ -74,6 +75,11 @@ final class SaveGuestPageSettings
         }
         if (in_array($input->listImageSize, GuestPageSetting::LIST_IMAGE_SIZES, true)) {
             GuestPageSetting::store($role, ['list_image_size' => $input->listImageSize]);
+        }
+        // Only a change is written: every form carries it, and a save that leaves it alone must work
+        // on an install whose migration has not run yet.
+        if (PageDesign::exists($input->pageDesign) && $input->pageDesign !== ($role->guestPageSetting->page_design ?? GuestPageSetting::DEFAULTS['page_design'])) {
+            GuestPageSetting::store($role, ['page_design' => $input->pageDesign]);
         }
 
         // The two switches are stored here and not by the fill above: the map's settings have a

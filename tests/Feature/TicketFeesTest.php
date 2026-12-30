@@ -5,7 +5,9 @@ namespace Tests\Feature;
 use App\Services\Marketing\TicketFees;
 use App\Services\Plans\PlatformPricing;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\File;
+use Illuminate\View\ViewException;
 use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
@@ -28,15 +30,19 @@ class TicketFeesTest extends TestCase
     use RefreshDatabase;
 
     /** The pages that draw a calculator. */
-    private const PAGES = ['/', '/compare', '/pricing', '/for-talent', '/ticket-fee-calculator'];
+    private const PAGES = ['/compare', '/for-talent', '/ticket-fee-calculator'];
 
     /** The pages whose calculator recomputes in the browser. */
-    private const INTERACTIVE = ['/', '/compare', '/pricing', '/ticket-fee-calculator'];
+    private const INTERACTIVE = ['/compare', '/ticket-fee-calculator'];
 
     /** Every file a calculator is drawn or computed in. */
     private const SOURCES = [
         'resources/views/marketing/compare.blade.php',
-        'resources/views/marketing/pricing.blade.php',
+        'resources/views/marketing/daylight/pricing.blade.php',
+        'resources/views/marketing/daylight/home.blade.php',
+        'resources/js/pages/daylight/fees.js',
+        'resources/js/pages/daylight/pricing.js',
+        'resources/js/pages/daylight/home.js',
         'resources/views/marketing/for-talent.blade.php',
         'resources/views/marketing/ticket-fee-calculator.blade.php',
         'resources/views/components/marketing/fee-calculator.blade.php',
@@ -143,7 +149,7 @@ class TicketFeesTest extends TestCase
             $this->assertSame(1, preg_match('/data-fee-tickets="(\d+)"/', $html, $tickets), "{$path} names no ticket count");
             $this->assertSame(1, preg_match('/data-fee-price="(\d+(?:\.\d+)?)"/', $html, $price), "{$path} names no ticket price");
 
-            preg_match_all('/data-fee-total="([a-z-]+)"[^>]*>\$([\d,]+\.\d{2})</', $html, $totals, PREG_SET_ORDER);
+            preg_match_all('/data-fee-total="([a-z-]+)"[^>]*>\$([\d,]+(?:\.\d{2})?)</', $html, $totals, PREG_SET_ORDER);
             $shown = array_column($totals, 2, 1);
 
             // Every page sets Eventbrite against us, and every total it prints is TicketFees'.
@@ -151,8 +157,9 @@ class TicketFeesTest extends TestCase
             $this->assertArrayHasKey('eventschedule', $shown, "{$path} renders no total of ours");
 
             foreach ($shown as $platform => $amount) {
+                $cost = TicketFees::cost($platform, (int) $tickets[1], (float) $price[1]);
                 $this->assertSame(
-                    $this->money(TicketFees::cost($platform, (int) $tickets[1], (float) $price[1])),
+                    $this->money($cost),
                     $amount,
                     "{$path} prints a {$platform} total TicketFees does not"
                 );
@@ -160,21 +167,12 @@ class TicketFeesTest extends TestCase
         }
     }
 
-    /** /pricing and /for-talent open on the same example event, so they must print the same sum. */
-    public function test_the_example_event_costs_the_same_on_pricing_and_for_talent(): void
+    /** /for-talent and /pricing (DaylightPagesTest) open on the same example event, so they print the same sum. */
+    public function test_the_example_event_costs_the_same_on_for_talent(): void
     {
-        $totals = [];
+        preg_match('/data-fee-total="eventbrite"[^>]*>\$([\d,]+\.\d{2})</', $this->get('/for-talent')->getContent(), $total);
 
-        foreach (['/pricing', '/for-talent'] as $path) {
-            preg_match('/data-fee-total="eventbrite"[^>]*>\$([\d,]+\.\d{2})</', $this->get($path)->getContent(), $total);
-            $totals[$path] = $total[1] ?? null;
-        }
-
-        $this->assertSame(
-            $this->money(TicketFees::cost('eventbrite', TicketFees::EXAMPLE_TICKETS, TicketFees::EXAMPLE_PRICE)),
-            $totals['/pricing']
-        );
-        $this->assertSame($totals['/pricing'], $totals['/for-talent']);
+        $this->assertSame($this->money(TicketFees::cost('eventbrite', TicketFees::EXAMPLE_TICKETS, TicketFees::EXAMPLE_PRICE)), $total[1] ?? null);
     }
 
     /** A script that recomputes as the visitor types starts from the rates the server used. */
@@ -199,7 +197,8 @@ class TicketFeesTest extends TestCase
     }
 
     /**
-     * The browser's formula IS the PHP one: the partial as it renders, run in Node over every
+     * The browser's formula IS the PHP one: the partial as it renders, and the module the homepage and
+     * /pricing use (daylight/fees.js, its three parts added up included), run in Node over every
      * platform and a spread of inputs, must land on the same doubles TicketFees::cost() does.
      * Exact equality, not a tolerance - the two are written in the same order of operations, and
      * the moment they are not, a keystroke can move a total by a cent the first paint never showed.
@@ -208,6 +207,7 @@ class TicketFeesTest extends TestCase
     {
         $partial = view('marketing.partials.ticket-fee-math')->render();
         $script = preg_replace('~</?script\b[^>]*>~', '', $partial);
+        $module = preg_replace('~^export ~m', '', File::get(resource_path('js/pages/daylight/fees.js')));
 
         $cases = [];
         foreach ($this->platforms() as $platform) {
@@ -221,9 +221,12 @@ class TicketFeesTest extends TestCase
         $harness = <<<JS
         global.window = {};
         {$script}
+        {$module}
         var input = JSON.parse(require('fs').readFileSync(process.argv[2], 'utf8'));
         process.stdout.write(JSON.stringify(input.cases.map(function (c) {
-            return window.esTicketFeeCost(input.rates[c[0]], input.rates.stripe, c[1], c[2]);
+            return [window.esTicketFeeCost, cost, function () { return parts.apply(null, arguments).total; }].map(function (formula) {
+                return formula(input.rates[c[0]], input.rates.stripe, c[1], c[2]);
+            });
         })));
         JS;
 
@@ -262,8 +265,8 @@ class TicketFeesTest extends TestCase
 
         foreach ($cases as $i => [$platform, $tickets, $price]) {
             $this->assertSame(
-                TicketFees::cost($platform, $tickets, $price),
-                (float) $fromNode[$i],
+                array_fill(0, 3, TicketFees::cost($platform, $tickets, $price)),
+                array_map(floatval(...), $fromNode[$i]),
                 "{$platform} at {$tickets} x {$price}: the browser works out a different total"
             );
         }
@@ -281,13 +284,13 @@ class TicketFeesTest extends TestCase
      */
     public function test_the_calculator_refuses_a_platform_list_that_would_leave_a_ragged_row(): void
     {
-        $html = \Illuminate\Support\Facades\Blade::render('<x-marketing.fee-calculator :platforms="$p" />', [
+        $html = Blade::render('<x-marketing.fee-calculator :platforms="$p" />', [
             'p' => array_slice(TicketFees::CALCULATOR_PLATFORMS, 0, 4),
         ]);
         $this->assertStringContainsString('lg:grid-cols-4', $html);
 
-        $this->expectException(\Illuminate\View\ViewException::class);
-        \Illuminate\Support\Facades\Blade::render('<x-marketing.fee-calculator :platforms="$p" />', [
+        $this->expectException(ViewException::class);
+        Blade::render('<x-marketing.fee-calculator :platforms="$p" />', [
             'p' => array_slice(TicketFees::CALCULATOR_PLATFORMS, 0, 3),
         ]);
     }
@@ -299,7 +302,8 @@ class TicketFeesTest extends TestCase
         foreach (self::SOURCES as $source) {
             $code = File::get(base_path($source));
 
-            preg_match_all('~@php\b(.*?)@endphp|<script\b[^>]*>(.*?)</script>~s', $code, $blocks, PREG_SET_ORDER);
+            $script = str_ends_with($source, '.js');
+            preg_match_all($script ? '~^(.*)$~s' : '~@php\b(.*?)@endphp|<script\b[^>]*>(.*?)</script>~s', $code, $blocks, PREG_SET_ORDER);
 
             foreach ($blocks as $block) {
                 $body = ($block[1] ?? '').($block[2] ?? '');

@@ -41,6 +41,7 @@ trait AccountSetupTrait
             setValue("name", '.json_encode($name).');
             setValue("email", '.json_encode($email).');
             setValue("password", '.json_encode($password).');
+            // Only the selfhosted form, which is the one this suite signs up through, has the box.
             var terms = document.getElementById("terms");
             if (terms && !terms.checked) {
                 terms.checked = true;

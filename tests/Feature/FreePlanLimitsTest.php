@@ -238,6 +238,26 @@ class FreePlanLimitsTest extends TestCase
     }
 
     /**
+     * Each plan question loads the deciding schedule's plan as it asks it (EventSelling::planRole()):
+     * for an event from before creator_role_id that schedule is picked from the event's list, and a
+     * lazy read of its subscriptions there counted once per copy of the event (QueryGuard).
+     */
+    public function test_the_plan_questions_load_the_deciding_schedules_plan_as_they_ask(): void
+    {
+        // Pro, so the answer is the plan's and no later check (the demo's) is asked.
+        $venue = $this->createRole($this->createOwner(), 'venue');
+        $curator = $this->createFreeRole($this->createOwner(), 'curator');
+        $event = $this->createEvent($venue, ['tickets_enabled' => true, 'payment_method' => 'stripe']);
+        $event->roles()->attach($curator->id, ['is_accepted' => true]);
+        $this->assertNull($event->creator_role_id, 'sanity check: the schedule is picked from the list');
+
+        foreach ([1, 2] as $copy) {
+            $this->assertTrue($event->fresh()->canSellPaidTickets(), "copy {$copy}");
+            $this->assertTrue((new EventSelling($event->fresh()))->hasProTicketingPlan(), "copy {$copy}");
+        }
+    }
+
+    /**
      * The same add-on hole, end to end through the guest checkout rather than at the model.
      *
      * $event->tickets is scoped where('is_addon', false), so the per-row loop in
@@ -820,6 +840,36 @@ class FreePlanLimitsTest extends TestCase
             $sale->fresh()->paid_at->toDateTimeString(),
             'paid_at is stamped once and never moved by later saves'
         );
+    }
+
+    /**
+     * Paid again after a refund or a cancellation, a sale is stamped again: it uses the allowance
+     * of the month it was paid in this time (Sale's saving hook). Paid again from unpaid, it is not.
+     */
+    public function test_paid_at_is_stamped_again_when_a_released_sale_is_paid_again(): void
+    {
+        $owner = $this->createOwner();
+        $role = $this->createRole($owner, 'venue');
+        $event = $this->createEvent($role);
+        $ticket = $this->createTicket($event, ['price' => 20]);
+        $sale = $this->createSale($event, $role, ['status' => 'paid', 'payment_method' => 'cash'], $ticket);
+        $first = $sale->fresh()->paid_at;
+
+        $this->travel(40)->days();
+        $sale->status = 'cancelled';
+        $sale->save();
+        $sale->status = 'paid';
+        $sale->save();
+
+        $again = $sale->fresh()->paid_at;
+        $this->assertTrue($again->gt($first->copy()->addDays(39)), 'paid again after a cancellation: stamped again');
+
+        $this->travel(40)->days();
+        $sale->status = 'unpaid';
+        $sale->save();
+        $sale->status = 'paid';
+        $sale->save();
+        $this->assertEquals($again->toDateTimeString(), $sale->fresh()->paid_at->toDateTimeString(), 'paid again from unpaid: kept');
     }
 
     public function test_grouped_guest_sales_get_paid_at_when_the_primary_is_paid(): void

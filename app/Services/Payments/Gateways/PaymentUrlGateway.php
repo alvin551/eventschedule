@@ -5,8 +5,8 @@ namespace App\Services\Payments\Gateways;
 use App\Models\Sale;
 use App\Models\User;
 use App\Services\Payments\CheckoutContext;
+use App\Services\Payments\NextPage;
 use App\Services\Payments\PaymentGatewayDriver;
-use Symfony\Component\HttpFoundation\Response;
 
 /**
  * A plain link out to whatever the owner already uses - Venmo, Cash App, PayPal.me, a bank page.
@@ -54,13 +54,27 @@ class PaymentUrlGateway extends PaymentGatewayDriver
         return 'profile.partials.payments.payment-url';
     }
 
+    /** The link is the owner's to take away, and an event goes on naming this method after they do. */
+    public function canSendToPay(?User $owner): bool
+    {
+        return $this->isConfiguredFor($owner);
+    }
+
     /**
      * Send the buyer to the owner's own link. That is the whole integration: we never hear from the
      * provider, and the buyer comes back through an HMAC-signed return URL.
      */
-    public function startCheckout(CheckoutContext $context): Response
+    public function startCheckout(CheckoutContext $context): NextPage
     {
-        return redirect($context->owner()->payment_url);
+        $owner = $context->owner();
+
+        // An order is refused before it is written (canSendToPay()); this is the link that went in
+        // between. Nobody was given it, so nothing can be paid for the seats given back.
+        if (! $this->canSendToPay($owner)) {
+            return $this->refuseCheckout($context->sale, 'payment_url_unconfigured', __('messages.tickets_not_available'));
+        }
+
+        return NextPage::at($owner->payment_url);
     }
 
     /**

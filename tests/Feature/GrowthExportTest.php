@@ -203,7 +203,7 @@ class GrowthExportTest extends TestCase
         // since the setup guide asks for social accounts and dismissed_steps can hold `social`, 31
         // since `features` can hold `participants` and `participant_bookings`, 32 since it can hold `faq`,
         // 33 since signups carry tried_first_event and daily first_event_tried, 34 since gateways can
-        // include sumup.
+        // include sumup and a guest page's view counts when a browser has it open.
         // Bumping this is deliberate: a reader diffing two pulls needs to know the shape (or the
         // meaning) moved.
         $this->assertSame(34, $data['meta']['schema_version']);

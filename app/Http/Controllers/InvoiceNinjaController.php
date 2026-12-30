@@ -2,17 +2,19 @@
 
 namespace App\Http\Controllers;
 
+use App\Actions\GiftCards\SettleGiftCard;
+use App\Actions\GiftCards\SettleGiftCardInput;
 use App\Models\Event;
 use App\Models\GiftCard;
 use App\Models\Sale;
 use App\Models\User;
-use App\Services\Admin\AuditService;
-use App\Services\Mail\EmailService;
 use App\Services\Payments\Gateways\InvoiceNinjaGateway;
+use App\Services\Payments\GiftCardPayment;
 use App\Services\Payments\InvoiceNinja;
 use App\Services\Ticketing\SaleSettlementService;
 use App\Support\SiteAddress;
 use App\Utils\UrlUtils;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class InvoiceNinjaController extends Controller
@@ -53,39 +55,10 @@ class InvoiceNinjaController extends Controller
 
     public function webhook(Request $request, $secret = null)
     {
-        $secretFromUrl = $secret !== null;
+        $user = $this->ownerCalling($request, $secret);
 
-        // Prefer Authorization header over URL parameter for security
-        // (URL secrets appear in logs and Referer headers)
-        $headerSecret = $request->header('X-Webhook-Secret') ?? $request->header('Authorization');
-        if ($headerSecret) {
-            // Remove "Bearer " prefix if present
-            $headerSecret = preg_replace('/^Bearer\s+/i', '', $headerSecret);
-            $secret = $headerSecret;
-            $secretFromUrl = false;
-        }
-
-        if (! $secret) {
-            return response()->json(['status' => 'error', 'message' => 'Missing webhook secret'], 400);
-        }
-
-        if ($secretFromUrl) {
-            \Log::warning('Invoice Ninja webhook authenticated via URL path parameter (deprecated). Use X-Webhook-Secret header instead.');
-        }
-
-        // Find user with matching webhook secret using constant-time comparison
-        // to prevent timing attacks that could enumerate valid secrets
-        $user = null;
-        $users = User::whereNotNull('invoiceninja_webhook_secret')->get(['id', 'invoiceninja_webhook_secret']);
-        foreach ($users as $candidate) {
-            if (hash_equals($candidate->invoiceninja_webhook_secret, $secret)) {
-                $user = User::find($candidate->id);
-                break;
-            }
-        }
-
-        if (! $user) {
-            return response()->json(['status' => 'error', 'message' => 'Invalid webhook secret'], 400);
+        if ($user instanceof JsonResponse) {
+            return $user;
         }
 
         $payload = json_decode($request->getContent(), true);
@@ -109,17 +82,21 @@ class InvoiceNinjaController extends Controller
 
         if (! $sale) {
             // Not a ticket sale - the invoice may belong to a gift card purchase
-            $giftCard = GiftCard::where('payment_method', 'invoiceninja')
-                ->where('transaction_reference', $invoiceId)
-                ->whereHas('role', function ($query) use ($user) {
-                    $query->where('user_id', $user->id);
-                })
-                ->first();
+            $giftCard = $this->giftCardOfInvoice($invoiceId, $user, $payload);
 
             if ($giftCard) {
-                return $this->handleGiftCardPayment($giftCard, $payload, $invoiceId);
+                app(SettleGiftCard::class)->handle(new SettleGiftCardInput(
+                    $giftCard, 'invoiceninja', (string) $invoiceId, received: (float) $payload['paymentables'][0]['amount'],
+                ));
+
+                return response()->json(['status' => 'success']);
             }
 
+            // Or to a sale whose invoice was made without our hearing of it.
+            $sale = app(InvoiceNinjaGateway::class)->saleOfUnheardInvoice($payload, (string) $invoiceId, $user);
+        }
+
+        if (! $sale) {
             return response()->json(['status' => 'error', 'message' => 'Sale not found'], 400);
         }
 
@@ -136,52 +113,63 @@ class InvoiceNinjaController extends Controller
         return response()->json(['status' => 'success']);
     }
 
-    /**
-     * Activate a gift card once its Invoice Ninja invoice is paid.
-     * Locked, idempotent, and amount-verified (mirrors the sale path above).
-     */
-    private function handleGiftCardPayment(GiftCard $giftCard, array $payload, $invoiceId)
+    /** The owner whose Invoice Ninja is calling, by the secret it carries, or the refusal. */
+    private function ownerCalling(Request $request, ?string $secret): User|JsonResponse
     {
-        $didActivate = false;
+        $secretFromUrl = $secret !== null;
 
-        \DB::transaction(function () use ($giftCard, $payload, $invoiceId, &$didActivate) {
-            $giftCard = GiftCard::lockForUpdate()->find($giftCard->id);
-            if ($giftCard->status !== 'unpaid') {
-                return;
-            }
-
-            $webhookAmount = $payload['paymentables'][0]['amount'];
-            $amountDifference = abs($webhookAmount - (float) $giftCard->amount);
-
-            if ($amountDifference > 0.01) {
-                \Log::warning('Payment amount mismatch in Invoice Ninja gift card webhook', [
-                    'gift_card_id' => $giftCard->id,
-                    'expected_amount' => (float) $giftCard->amount,
-                    'webhook_amount' => $webhookAmount,
-                    'invoice_id' => $invoiceId,
-                ]);
-
-                $giftCard->status = 'amount_mismatch';
-                $giftCard->save();
-
-                AuditService::log(AuditService::GIFT_CARD_PAID, null, 'GiftCard', $giftCard->id,
-                    ['status' => 'unpaid'], ['status' => 'amount_mismatch'], 'invoiceninja_amount_mismatch:role_id:'.$giftCard->role_id);
-
-                return;
-            }
-
-            $giftCard->activate();
-            $didActivate = true;
-
-            AuditService::log(AuditService::GIFT_CARD_PAID, null, 'GiftCard', $giftCard->id,
-                ['status' => 'unpaid'], ['status' => 'active'], 'invoiceninja:role_id:'.$giftCard->role_id);
-        });
-
-        if ($didActivate) {
-            (new EmailService)->sendGiftCardEmails($giftCard->refresh());
+        // Prefer Authorization header over URL parameter for security
+        // (URL secrets appear in logs and Referer headers)
+        $headerSecret = $request->header('X-Webhook-Secret') ?? $request->header('Authorization');
+        if ($headerSecret) {
+            // Remove "Bearer " prefix if present
+            $headerSecret = preg_replace('/^Bearer\s+/i', '', $headerSecret);
+            $secret = $headerSecret;
+            $secretFromUrl = false;
         }
 
-        return response()->json(['status' => 'success']);
+        if (! $secret) {
+            return response()->json(['status' => 'error', 'message' => 'Missing webhook secret'], 400);
+        }
+
+        if ($secretFromUrl) {
+            \Log::warning('Invoice Ninja webhook authenticated via URL path parameter (deprecated). Use X-Webhook-Secret header instead.');
+        }
+
+        $user = $this->ownerOfSecret($secret);
+        if (! $user) {
+            return response()->json(['status' => 'error', 'message' => 'Invalid webhook secret'], 400);
+        }
+
+        return $user;
+    }
+
+    private function giftCardOfInvoice(string $invoiceId, User $owner, array $payload): ?GiftCard
+    {
+        $giftCard = GiftCard::where('payment_method', 'invoiceninja')
+            ->where('transaction_reference', $invoiceId)
+            ->whereHas('role', function ($query) use ($owner) {
+                $query->where('user_id', $owner->id);
+            })
+            ->first();
+
+        return $giftCard ?? app(GiftCardPayment::class)->cardOfUnheardInvoice($payload, $invoiceId, $owner);
+    }
+
+    /**
+     * The owner whose webhook secret this is, using constant-time comparison to prevent timing attacks
+     * that could enumerate valid secrets.
+     */
+    private function ownerOfSecret(string $secret): ?User
+    {
+        $users = User::whereNotNull('invoiceninja_webhook_secret')->get(['id', 'invoiceninja_webhook_secret']);
+        foreach ($users as $candidate) {
+            if (hash_equals($candidate->invoiceninja_webhook_secret, $secret)) {
+                return User::find($candidate->id);
+            }
+        }
+
+        return null;
     }
 
     public function purchaseWebhook(Request $request, $sale)

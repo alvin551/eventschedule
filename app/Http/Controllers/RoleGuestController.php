@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Actions\Schedules\Guest\GuestAddressQuery;
 use App\Actions\Schedules\Guest\GuestPageOutcome;
 use App\Actions\Schedules\Guest\ResolveGuestPage;
+use App\Http\Sessions\PromoterTrails;
 use App\Models\AnalyticsReferrersDaily;
 use App\Models\AnalyticsSocialClicksDaily;
 use App\Models\AnalyticsUtmDaily;
@@ -14,12 +15,14 @@ use App\Models\Role;
 use App\Models\User;
 use App\Services\Analytics\AnalyticsService;
 use App\Services\Analytics\GuestFunnel;
+use App\Services\Analytics\GuestViewBeacon;
 use App\Services\Events\EventUrls;
+use App\Services\GuestPages\PageDesign;
 use App\Services\Schedules\BookingForm;
 use App\Services\Schedules\ScheduleAccess;
 use App\Services\Schedules\ScheduleLimits;
-use App\Services\Ticketing\PromoterLinks;
 use App\Support\EmbedEventView;
+use App\Support\GuestVisits;
 use App\Utils\HoneypotUtils;
 use App\Utils\UrlUtils;
 use App\View\GuestSchedulePage;
@@ -67,12 +70,12 @@ class RoleGuestController extends Controller
 
         ['events' => $events, 'createdBy' => $createdBy] = (new GuestUnclaimedPage)->load($role);
 
-        // Recorded like both sibling paths in viewGuest(). Without it this feature emits no signal
+        // Counted like both sibling paths in viewGuest(). Without it this feature emits no signal
         // at all - the page is noindex, every inbound link is rel=nofollow, and the only other
         // trace is a schedule.claim audit row, which fires ONLY on success. That leaves "nobody
         // sees these pages" and "people see them and do not claim" indistinguishable, which are
         // opposite problems. The eventual owner inherits the history.
-        app(AnalyticsService::class)->recordView($role, null, $request);
+        $request->attributes->set(GuestViewBeacon::ATTRIBUTE, GuestViewBeacon::context($role, null));
 
         $fonts = array_values(array_filter([$role->font_family]));
 
@@ -83,6 +86,17 @@ class RoleGuestController extends Controller
             'fonts' => $fonts,
             'user' => auth()->user(),
         ]);
+    }
+
+    /** What any address of the schedule may carry beside the page it names. */
+    private function readAddressExtras(Request $request, Role $role): void
+    {
+        // ?via=CODE: the promoter whose link brought this visitor (the schedule's Promoters tab).
+        PromoterTrails::capture($request, $role);
+
+        // ?design=<key>: the page as it would look, for its owner to see before choosing. An embed and
+        // the picture ?graphic=1 renders are the list, whatever the design.
+        PageDesign::preview($role, $request->embed || $request->graphic ? PageDesign::CLASSIC : $request->query('design'));
     }
 
     public function viewGuest(Request $request, $subdomain, $slug = '', $id = null, $date = null)
@@ -125,8 +139,7 @@ class RoleGuestController extends Controller
             return $this->viewGuestUnclaimed($request, $role, $slug, $id, $date);
         }
 
-        // ?via=CODE: the promoter whose link brought this visitor (the schedule's Promoters tab).
-        PromoterLinks::capture($request, $role);
+        $this->readAddressExtras($request, $role);
 
         // The embeddable signup form (issue #125). Answered here, before any event, calendar or
         // analytics work: it renders nothing but the subscribe panel, and like every embed it is
@@ -156,6 +169,7 @@ class RoleGuestController extends Controller
         }
         $event = $address->event;
         $otherRole = $address->otherRole;
+        PageDesign::preview($otherRole ?? $role, $request->query('design')); // whose look the event's page wears
         $selectedGroup = $address->selectedGroup;
         $date = $address->date;
         $requestedOccurrence = $address->requestedOccurrence;
@@ -168,18 +182,18 @@ class RoleGuestController extends Controller
 
         ['carouselEvents' => $carouselEvents] = $this->guestSchedulePage->carousel($role, $event, $isMemberOrAdmin);
 
-        // Track view for analytics (non-member visits only, skip embeds). An event opened inside an
-        // embedded calendar IS counted, as a view of that event that came from the organizer's
+        // The page's own script counts the view (GuestViewBeacon): non-member visits only, skip embeds.
+        // An event opened inside an embedded calendar IS counted, as a view of that event that came from the organizer's
         // website: it used to be a click from the frame to the event's page in a new tab, which
         // counted, and leaving it out would make their event views fall the day they switch to
         // showing events on their site. The calendar's own loads stay uncounted. Behind the
         // password gate nothing is shown, so nothing is counted.
         if ($embedEventView) {
             if ($event && ! $event->isPasswordProtected() && (! $viewer || (! $viewer->isMember($subdomain) && ! $viewer->isAdmin()))) {
-                app(AnalyticsService::class)->recordView($role, $event, $request, 'embed');
+                $request->attributes->set(GuestViewBeacon::ATTRIBUTE, GuestViewBeacon::context($role, $event, 'embed'));
             }
         } elseif (! request()->embed && (! $user || (! $user->isMember($subdomain) && ! $user->isAdmin()))) {
-            app(AnalyticsService::class)->recordView($role, $event, $request);
+            $request->attributes->set(GuestViewBeacon::ATTRIBUTE, GuestViewBeacon::context($role, $event));
         }
 
         $page = $this->guestView($request, $role, $event, $user, $subdomain, $embedEventView, $requestedOccurrence, $date, $selectedGroup, $moreEvents);
@@ -298,7 +312,7 @@ class RoleGuestController extends Controller
 
             // The guest funnel's first stage, as the event's own page counts it: a click in the
             // frame used to open that page, so this keeps the funnel measuring the same thing.
-            GuestFunnel::count('event_view', $request, $role, embeddedEvent: true);
+            GuestFunnel::count('event_view', GuestVisits::of($request), $role, embeddedEvent: true);
 
             $event->loadMissing(['approvedVideos.user', 'approvedComments.user', 'approvedPhotos.user', 'polls' => fn ($q) => $q->withCount('votes')]);
             $photoLimitReached = ! (new ScheduleLimits($role))->canUploadPhoto();
@@ -337,7 +351,7 @@ class RoleGuestController extends Controller
             // the page-view analytics above: this is past the password prompt and the direct
             // registration redirect, so it counts somebody who was shown the event. It leaves out
             // a schedule's own team, embeds and demo schedules (GuestFunnel::counts()).
-            GuestFunnel::count('event_view', $request, $role);
+            GuestFunnel::count('event_view', GuestVisits::of($request), $role);
 
             ['moreEvents' => $moreEvents, 'photoLimitReached' => $photoLimitReached, 'myPendingVideos' => $myPendingVideos, 'myPendingComments' => $myPendingComments, 'myPendingPhotos' => $myPendingPhotos, 'userSales' => $userSales, 'userSale' => $userSale, 'publicFeedbacks' => $publicFeedbacks, 'feedbackCount' => $feedbackCount, 'avgRating' => $avgRating] = $this->guestSchedulePage->eventPage($role, $event, $selectedGroup, $date, $myPendingVideos, $myPendingComments, $myPendingPhotos, $userSale, $userSales, $publicFeedbacks, $feedbackCount, $avgRating, self::creatorPlanRelations(), request('category'), auth()->user(), is_demo_mode());
         }
@@ -407,7 +421,7 @@ class RoleGuestController extends Controller
 
         if ($outcome->kind === 'registration') {
             if (! auth()->user()?->isAdmin()) {
-                app(AnalyticsService::class)->recordView($role, $outcome->event, $request);
+                app(AnalyticsService::class)->recordView($role, $outcome->event, GuestVisits::of($request));
             }
 
             return redirect()->away($outcome->url);

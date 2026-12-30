@@ -190,7 +190,7 @@
             <li><strong class="text-gray-900 dark:text-white">Cancel event</strong> and <strong class="text-gray-900 dark:text-white">Restore event</strong> - mark the event cancelled without deleting it, then bring it back later. Cancelling can tell everyone who bought a ticket, registered or asked to hear about it; see <a href="#notify-attendees" class="doc-link">Notifying Attendees of Changes</a>. A cancelled event shows a red banner at the top of the form with its own Restore button.</li>
             <li><strong class="text-gray-900 dark:text-white">Delete Event</strong> - remove the event permanently. An event that anyone has bought a ticket to, or registered for, cannot be deleted: Delete answers that it has ticket sales, and you cancel it instead, which keeps the buyers' records. Deleting an appointment booking cancels the booking. An event a <a href="{{ route('marketing.docs.managing_schedules') }}#feeds" class="doc-link">feed</a> brought in is not brought back by the feed's next read.</li>
         </ul>
-        <p class="text-gray-600 dark:text-gray-300 mb-4">Cancel, Restore and Delete are only in the menu for whoever runs the event: the person who created it, or an owner or admin of the schedule it belongs to. A Curator schedule that only lists somebody else's event, or the venue the event is at, sees Clone and Save as Template but cannot cancel or delete it. A curator takes such an event off its own list instead.</p>
+        <p class="text-gray-600 dark:text-gray-300 mb-4">Cancel, Restore and Delete are only in the menu for whoever runs the event: the person who created it, or an owner or admin of the schedule it belongs to. A Curator schedule that only lists somebody else's event, or the venue the event is at, sees Clone and Save as Template but cannot cancel or delete it. A curator takes such an event off its own calendar instead: open the event from the <strong class="text-gray-900 dark:text-white">Schedule</strong> tab and choose <strong class="text-gray-900 dark:text-white">Remove from schedule</strong>. To see what people submit before it shows, turn on Require approval under <a href="{{ route('marketing.docs.creating_schedules') }}#engagement-requests" class="doc-link">Requests</a>.</p>
         <p class="text-gray-600 dark:text-gray-300 mb-6">On a wide screen <strong class="text-gray-900 dark:text-white">Boost Event</strong> <x-doc-badge plan="pro" /> sits beside the Actions button rather than inside the menu; on a narrow screen it moves into the menu. See <a href="{{ route('marketing.docs.boost') }}" class="doc-link">Boost</a>.</p>
 
         <h3 id="other-ways" class="doc-subheading">Other Ways Events Arrive</h3>
@@ -277,7 +277,7 @@
             </svg>
             Recurring
         </h2>
-        <p class="text-gray-600 dark:text-gray-300 mb-4">A recurring event is one event that repeats on a pattern, so you do not have to add each date by hand. On the Event tab, choose <strong class="text-gray-900 dark:text-white">One-time</strong> or <strong class="text-gray-900 dark:text-white">Recurring</strong> beside <strong class="text-gray-900 dark:text-white">Date &amp; Time</strong>; the repeat settings open under the date.</p>
+        <p class="text-gray-600 dark:text-gray-300 mb-4">A recurring event is one event that repeats on a pattern, so you do not have to add each date by hand. On the Event tab, choose <strong class="text-gray-900 dark:text-white">One-time</strong> or <strong class="text-gray-900 dark:text-white">Recurring</strong> beside <strong class="text-gray-900 dark:text-white">Date &amp; Time</strong>; the repeat settings open under the date. For an overview, see <a href="{{ marketing_url('/features/recurring-events') }}" class="doc-link">recurring events</a>.</p>
 
         <p class="text-gray-600 dark:text-gray-300 mb-4">A recurring event is still a single event. It keeps one start time and one duration, so a matinee and an evening show on the same day are two separate events. The series never starts before the event's own date, so set the date to the first occurrence. A recurring event cannot also be a multi-day one: the <strong class="text-gray-900 dark:text-white">Multi-day event</strong> toggle is hidden while <strong class="text-gray-900 dark:text-white">Recurring</strong> is chosen.</p>
 
@@ -365,7 +365,7 @@
             </div>
             <div class="doc-field">
                 <h4 class="font-semibold text-gray-900 dark:text-white mb-2">Online Events</h4>
-                <p class="text-sm text-gray-500 dark:text-gray-400">Tick <strong class="text-gray-900 dark:text-white">Online</strong> and paste an <strong class="text-gray-900 dark:text-white">Event URL</strong>, for example a Zoom, Meet, or Teams link. It is a single link field with no platform-specific integration behind it. The event page never shows the link itself: where there is no venue to name, it shows the link's domain, such as zoom.us, or just Online. The link appears on the ticket of everyone who registers or buys one, so give an online event registration or tickets if guests need to receive it.</p>
+                <p class="text-sm text-gray-500 dark:text-gray-400">Tick <strong class="text-gray-900 dark:text-white">Online</strong> and paste an <strong class="text-gray-900 dark:text-white">Event URL</strong>, for example a Zoom, Meet, or Teams link. It is a single link field with no platform-specific integration behind it. The event page never shows the link itself: where there is no venue to name, it shows the link's domain, such as zoom.us, or just Online. The link appears on the ticket of everyone who registers or buys one, so give an online event registration or tickets if guests need to receive it. For an overview, see <a href="{{ marketing_url('/features/online-events') }}" class="doc-link">online and hybrid events</a>.</p>
             </div>
             <div class="doc-field">
                 <h4 class="font-semibold text-gray-900 dark:text-white mb-2">Venue Contact and Notifications</h4>
@@ -405,7 +405,7 @@
                 <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 12h16.5m-16.5 3.75h16.5M3.75 19.5h16.5M5.625 4.5h12.75a1.875 1.875 0 010 3.75H5.625a1.875 1.875 0 010-3.75z" />
             </svg>
             Custom Fields <x-doc-badge plan="pro" /></h2>
-        <p class="text-gray-600 dark:text-gray-300 mb-6">Custom fields capture information about an event that the standard fields do not cover. You define them once on the schedule, and they then appear at the bottom of <strong class="text-gray-900 dark:text-white">About</strong> on the Event tab of every event form.</p>
+        <p class="text-gray-600 dark:text-gray-300 mb-6">Custom fields capture information about an event that the standard fields do not cover. You define them once on the schedule, and they then appear at the bottom of <strong class="text-gray-900 dark:text-white">About</strong> on the Event tab of every event form. For an overview, see <a href="{{ marketing_url('/features/custom-fields') }}" class="doc-link">custom event fields</a>.</p>
 
         <h3 class="doc-subheading">Setting Up Custom Fields</h3>
         <ol class="doc-list doc-list-numbered mb-6">
@@ -560,7 +560,7 @@
                     <tr>
                         <td><span class="font-semibold text-gray-900 dark:text-white">Tickets elsewhere</span></td>
                         <td>Links out to wherever you already sell. See <a href="{{ route('marketing.docs.tickets') }}#external" class="doc-link">Tickets elsewhere</a>.</td>
-                        <td><strong>Registration URL</strong> (where guests are sent), a <strong>Price</strong> with a currency selector (one price, or a range when you fill <strong>Up to</strong> beside it), an optional <strong>Coupon Code</strong>, and a <strong>Discount</strong> saying what that code is worth. The price and coupon feed <a href="{{ route('marketing.docs.event_graphics') }}#text-template" class="doc-link">event graphics text templates</a>.</td>
+                        <td><strong>Registration URL</strong> (where guests are sent), a <strong>Price</strong> with a currency selector (one price, a range when you fill <strong>Up to</strong> beside it, or a <strong>Starting price</strong> that reads "From"), an optional <strong>Coupon Code</strong>, and a <strong>Discount</strong> saying what that code is worth. The price and coupon feed <a href="{{ route('marketing.docs.event_graphics') }}#text-template" class="doc-link">event graphics text templates</a>.</td>
                         <td>Every plan</td>
                     </tr>
                 </tbody>
@@ -1090,6 +1090,9 @@
         </ul>
         <p class="text-gray-600 dark:text-gray-300 mb-6">
             Approved content appears on the public event page straight away. To hear about submissions by email, turn on the fan content notification in your schedule's <a href="{{ route('marketing.docs.creating_schedules') }}#settings-notifications" class="doc-link">Notifications settings</a>; the email tells you how many items are waiting and links to the event.
+        </p>
+        <p class="text-gray-600 dark:text-gray-300 mb-6">
+            Some submissions never reach the queue. A comment that carries a link beside a scam's wording, such as a "proof of payment" to open or a word on the site's spam watch list, is dropped, and the sender is told it was submitted as usual. Someone whose email address, email domain or network the site administrator has blocked cannot send comments, photos or videos at all. Neither sends you an email.
         </p>
 
         <h3 class="doc-subheading">Videos Tab for Curators</h3>

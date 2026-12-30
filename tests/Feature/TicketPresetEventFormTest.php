@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Actions\Events\SaveEvent;
 use App\Models\Event;
 use App\Models\Role;
+use App\Models\SeatingPlan;
 use App\Models\TicketPreset;
 use App\Models\User;
 use App\Services\Ticketing\TicketPresets;
@@ -88,7 +89,7 @@ class TicketPresetEventFormTest extends TestCase
 
         $this->assertStringContainsString('name="ticket_panel" value="presets"', $tab);
         $this->assertStringContainsString('id="ticket-preset-picked"', $tab);
-        foreach (['name="tickets_enabled"', 'name="rsvp_enabled"', 'id="ticket_choice_tickets"', 'ticket-mode-radio', 'name="payment_method"', 'id="save_ticket_preset"', 'tickets[${index}][price]'] as $absent) {
+        foreach (['name="tickets_enabled"', 'name="rsvp_enabled"', 'id="ticket_choice_tickets"', 'ticket-mode-radio', '<event-payment ', '<event-tickets-elsewhere ', 'id="save_ticket_preset"', 'tickets[${index}][price]'] as $absent) {
             $this->assertStringNotContainsString($absent, $tab, $absent.' is not on a bound member\'s tab');
         }
         // The owner's name rides in a v-pre sentence; Vue would otherwise run what it holds.
@@ -97,6 +98,34 @@ class TicketPresetEventFormTest extends TestCase
         $presets = $this->presetsOn($html);
         $this->assertArrayNotHasKey('input', $presets[0]);
         $this->assertSame('Entry €5, Reduced €3', $presets[0]['tile']);
+    }
+
+    /**
+     * The venue's seating plans are read where the Tickets tab draws its own rows: the owner's page
+     * offers them, and a bound member's tab, which draws only the presets, is sent none of them.
+     */
+    public function test_a_bound_member_is_sent_none_of_the_venues_seating_plans(): void
+    {
+        SeatingPlan::create(['role_id' => $this->venue->id, 'name' => 'Grand Hall Plan']);
+        TicketPresets::setTeamUsesPresets($this->venue, true);
+
+        $owners = $this->createPage($this->owner);
+        $this->assertStringContainsString('Grand Hall Plan', $owners);
+        $this->assertStringContainsString('data-ticket-pane="seating"', $this->tab($owners));
+
+        $members = $this->createPage($this->member);
+        $this->assertStringNotContainsString('Grand Hall Plan', $members);
+        $this->assertStringNotContainsString('data-ticket-pane="seating"', $members);
+        $this->assertStringNotContainsString('data-seating-row', $members);
+    }
+
+    /** The ticket types' setup (a pass's sub-schedules and events, the list's words) is the owner's page's alone. */
+    public function test_a_bound_member_is_sent_no_ticket_types_setup(): void
+    {
+        TicketPresets::setTeamUsesPresets($this->venue, true);
+
+        $this->assertMatchesRegularExpression('/^\s*ticketTypesSetup: \{/m', $this->createPage($this->owner));
+        $this->assertMatchesRegularExpression('/^\s*ticketTypesSetup: null,$/m', $this->createPage($this->member));
     }
 
     /** The presets array the page's Vue data was given. */

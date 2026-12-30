@@ -2,12 +2,15 @@
 
 namespace App\Http\Controllers;
 
+use App\Actions\Calendars\ConnectGoogle;
 use App\Actions\Calendars\CopyEventToGoogle;
+use App\Actions\Calendars\DisconnectGoogle;
 use App\Actions\Calendars\RemoveEventFromGoogle;
 use App\Actions\Calendars\SetGoogleSyncDirection;
 use App\Actions\Calendars\StopMemberSync;
 use App\Actions\Calendars\SyncScheduleWithGoogle;
 use App\Exceptions\LinkImportException;
+use App\Http\Sessions\CalendarOAuthState;
 use App\Jobs\ForceResyncGoogleCalendar;
 use App\Models\Event;
 use App\Models\Role;
@@ -70,19 +73,21 @@ class GoogleCalendarController extends Controller
         // that with several accounts signed in it does not offer another by default.
         $account = $user->google_token && $user->google_id ? (string) $user->google_id : null;
 
+        $state = CalendarOAuthState::issue($request, CalendarOAuthState::GOOGLE);
+
         if ($from === 'import') {
             // Another account would take over the token every synced schedule of this person
             // runs on, so the choice is only offered while nothing is synced.
             $chooseAccount = $request->boolean('choose') && ! $this->hasSyncedSchedule($user);
 
-            return redirect($this->googleCalendarService->getAuthUrl(true, $chooseAccount, $account));
+            return redirect($this->googleCalendarService->getAuthUrl($state, true, $chooseAccount, $account));
         }
 
         // If user has tokens but no refresh token, force re-authorization
         if ($user->google_token && ! $user->google_refresh_token) {
-            $authUrl = $this->googleCalendarService->getAuthUrlWithForce();
+            $authUrl = $this->googleCalendarService->getAuthUrlWithForce($state);
         } else {
-            $authUrl = $this->googleCalendarService->getAuthUrl(false, false, $account);
+            $authUrl = $this->googleCalendarService->getAuthUrl($state, false, false, $account);
         }
 
         return redirect($authUrl);
@@ -153,10 +158,7 @@ class GoogleCalendarController extends Controller
                 return $this->backWith($target, 'error', __('messages.google_connect_cancelled'));
             }
 
-            $expectedState = session()->pull('google_oauth_state');
-            $providedState = (string) $request->get('state');
-
-            if (! $expectedState || ! hash_equals($expectedState, $providedState)) {
+            if (! CalendarOAuthState::matches($request, CalendarOAuthState::GOOGLE)) {
                 Log::warning('Google OAuth state mismatch', ['user_id' => Auth::id()]);
 
                 return $this->backWith($target, 'error', __('messages.google_connect_failed'));
@@ -179,23 +181,7 @@ class GoogleCalendarController extends Controller
                 return $this->backWith($target, 'error', __('messages.google_connect_no_calendar_access'));
             }
 
-            // Store tokens in user record
-            $user = Auth::user();
-            $user->update([
-                'google_id' => ! empty($token['id_token']) ? GoogleGrant::accountId($token['id_token']) : null,
-                'google_token' => $token['access_token'],
-                'google_refresh_token' => $token['refresh_token'] ?? null,
-                'google_token_expires_at' => now()->addSeconds($token['expires_in']),
-            ]);
-            // What was granted, so the app knows whether it may write to the calendar
-            // (User::googleCanWrite()). Not mass-assignable. Skipped for the moment of a deploy
-            // in which the column is not there yet: the connection then reads as one made
-            // before grants were recorded, which is how every existing one reads.
-            if (User::googleScopesColumnReady()) {
-                $user->forceFill(['google_token_scopes' => $granted])->save();
-            }
-
-            AuditService::log(AuditService::GOOGLE_CALENDAR_CONNECT, $user->id, 'User', $user->id);
+            (new ConnectGoogle)->handle(Auth::user(), $token, $granted);
 
             return $this->backWith($target, 'message', __('messages.google_connect_done'));
 
@@ -222,7 +208,7 @@ class GoogleCalendarController extends Controller
         }
 
         // Force re-authorization to get refresh token
-        $authUrl = $this->googleCalendarService->getAuthUrlWithForce();
+        $authUrl = $this->googleCalendarService->getAuthUrlWithForce(CalendarOAuthState::issue(request(), CalendarOAuthState::GOOGLE));
 
         return redirect($authUrl);
     }
@@ -232,27 +218,7 @@ class GoogleCalendarController extends Controller
      */
     public function disconnect(): RedirectResponse
     {
-        $user = Auth::user();
-
-        // Stops the webhooks, revokes the grant at Google and forgets every token, cursor and sync
-        // record (GoogleCalendarService::forgetAuthorization).
-        try {
-            $this->googleCalendarService->forgetAuthorization($user, true);
-        } catch (\Exception $e) {
-            Log::warning('Failed to clean up during Google Calendar disconnect', [
-                'user_id' => $user->id,
-                'error' => $e->getMessage(),
-            ]);
-        }
-
-        $user->update([
-            'google_id' => null,
-            'google_token' => null,
-            'google_refresh_token' => null,
-            'google_token_expires_at' => null,
-        ]);
-
-        AuditService::log(AuditService::GOOGLE_CALENDAR_DISCONNECT, $user->id, 'User', $user->id);
+        (new DisconnectGoogle($this->googleCalendarService))->handle(Auth::user());
 
         return redirect()->to(route('profile.edit').'#section-google-calendar')
             ->with('message', 'Google Calendar disconnected successfully.');

@@ -197,16 +197,29 @@ class EventFormKeepsWhatWasTypedTest extends TestCase
         $part = EventPart::create(['event_id' => $event->id, 'name' => 'Stored part', 'start_time' => '19:00', 'sort_order' => 0]);
 
         $html = $this->refused($event, ['agenda_show_times' => '1', 'event_parts' => [
-            ['id' => $part->id, 'name' => 'Renamed part', 'start_time' => '19:30', 'end_time' => '', 'description' => ''],
+            ['id' => $part->id, 'name' => 'Renamed part', 'start_time' => '19:30', 'end_time' => '20:15', 'description' => ''],
             ['id' => '', 'name' => 'Typed and not saved', 'start_time' => '', 'end_time' => '', 'description' => 'Its description'],
         ]]);
 
         $parts = $this->pageData($html, 'eventParts');
         $this->assertSame(['Renamed part', 'Typed and not saved'], array_column($parts, 'name'));
+        $this->assertSame([(string) $part->id, ''], array_map(fn ($row) => (string) $row['id'], $parts), 'still the stored part');
         $this->assertSame('19:30', $parts[0]['start_time']);
+        $this->assertSame('20:15', $parts[0]['end_time']);
         $this->assertSame('Its description', $parts[1]['description']);
         // A part added next takes the key after them (App\View\Events\AgendaEditor::setup()).
         $this->assertSame(2, $this->pageData($html, 'agendaSetup')['uidStart']);
+    }
+
+    /** "Show times" switched off is what comes back, whatever times the parts still hold. */
+    public function test_an_agenda_with_its_times_switched_off_comes_back_switched_off(): void
+    {
+        $event = $this->createEvent($this->role);
+
+        $html = $this->refused($event, ['agenda_show_times' => '0', 'event_parts' => [['id' => '', 'name' => 'Doors', 'start_time' => '19:00', 'end_time' => '', 'description' => '']]]);
+
+        $this->assertStringContainsString('agendaShowTimes: false,', $html);
+        $this->assertSame(['Doors'], array_column($this->pageData($html, 'eventParts'), 'name'));
     }
 
     public function test_polls_come_back_as_they_were_being_edited(): void
@@ -359,6 +372,18 @@ class EventFormKeepsWhatWasTypedTest extends TestCase
         $this->assertSame(__('messages.sponsor_needs_logo'), $this->seeded($html, '/^\s*sponsorsSetup: (\{.*\}),$/m')['problem']);
     }
 
+    public function test_an_ordinary_load_shows_the_sponsors_that_are_stored(): void
+    {
+        $event = $this->createEvent($this->role, ['sponsor_mode' => 'custom', 'sponsor_logos' => json_encode([
+            ['name' => 'Duff', 'logo' => 'sponsor_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png', 'url' => null, 'tier' => 'gold'],
+        ])]);
+
+        $html = $this->actingAs($this->owner)->get($this->editUrl($event))->assertOk()->getContent();
+
+        $this->assertSame(['Duff'], array_column($this->seeded($html, '/^\s*eventSponsors: (\[.*\]),$/m'), 'name'));
+        $this->assertStringContainsString('sponsorFormOpen: false,', $html);
+    }
+
     /** A page that came back from a refusal holds edits that are not saved, and says so. */
     public function test_a_refused_page_starts_as_unsaved(): void
     {
@@ -479,10 +504,14 @@ class EventFormKeepsWhatWasTypedTest extends TestCase
         $html = $this->refused($event, [
             'tickets_enabled' => 0, 'rsvp_enabled' => 0,
             'registration_url' => 'https://tickets.example.org/jazz', 'ticket_price' => '12.50',
+            'ticket_price_from' => '1', 'external_sale_state' => 'not_started',
             'coupon_code' => 'EARLY', 'coupon_discount_type' => 'percentage', 'coupon_discount' => '10',
         ]);
 
         $this->assertSame(1, preg_match('/ticketMode: "external"/', $html));
+        // "Starting price" and the ticket status, both drawn by EventTicketsElsewhere.vue.
+        $this->assertTrue($this->eventField($html, 'ticket_price_from'));
+        $this->assertSame('not_started', $this->eventField($html, 'external_sale_state'));
         $this->assertTrue($this->pageData($html, 'externalChosen'), '"Tickets elsewhere" is the choice on screen');
         $this->assertSame('https://tickets.example.org/jazz', $this->eventField($html, 'registration_url'));
         $this->assertSame(12.5, $this->eventField($html, 'ticket_price'));
@@ -576,6 +605,60 @@ class EventFormKeepsWhatWasTypedTest extends TestCase
         $this->assertSame('https://example.org/terms', $this->eventField($html, 'terms_url'));
         $this->assertSame(6, $this->eventField($html, 'expire_unpaid_tickets'));
         $this->assertTrue($this->pageData($html, 'showExpireUnpaid'), 'and its switch is on to show it');
+    }
+
+    /**
+     * The Checkout row's per-order questions came back as stored: one typed before the refusal was
+     * gone from the page, one removed was back, and the next save stored what the page showed.
+     */
+    public function test_per_order_questions_come_back_as_they_were_being_edited(): void
+    {
+        $event = $this->createEvent($this->role, ['tickets_enabled' => true, 'ticket_currency_code' => 'USD', 'custom_fields' => [
+            'field1' => ['name' => 'Company', 'type' => 'string', 'required' => false, 'index' => 1],
+        ]]);
+        $ticket = $this->createTicket($event, ['type' => 'General', 'price' => 20]);
+        $typed = ['field2' => ['name' => 'Diet', 'name_en' => '', 'type' => 'dropdown', 'options' => 'Meat, Veg', 'required' => true, 'index' => 2]];
+
+        $html = $this->refused($event, [
+            'tickets_enabled' => 1, 'rsvp_enabled' => 0,
+            'tickets' => [['id' => (string) $ticket->id, 'type' => 'General', 'price' => '20', 'is_pass' => '0']],
+            'custom_fields' => json_encode($typed),
+        ]);
+
+        $this->assertSame($typed, $this->seeded($html, '/^\s*eventCustomFields: (.*),$/m'));
+    }
+
+    /** What the server refused in the Checkout and Sales rules rows is said under the field, by the rows' components. */
+    public function test_a_checkout_field_the_server_refused_says_why_under_it(): void
+    {
+        $event = $this->createEvent($this->role, ['tickets_enabled' => true, 'ticket_currency_code' => 'USD']);
+        $ticket = $this->createTicket($event, ['type' => 'General', 'price' => 20]);
+
+        $html = $this->refused($event, [
+            'tickets_enabled' => 1, 'rsvp_enabled' => 0,
+            'tickets' => [['id' => (string) $ticket->id, 'type' => 'General', 'price' => '20', 'is_pass' => '0']],
+            'terms_url' => 'https://example.org/'.str_repeat('t', 300),
+        ]);
+
+        $setup = $this->seeded($html, '/^\s*ticketRulesSetup: (\{.*\}),$/m');
+        $this->assertCount(1, $setup['checkout']['errors']['terms_url']);
+        $this->assertStringContainsString('255', $setup['checkout']['errors']['terms_url'][0]);
+        $this->assertSame([], $setup['salesRules']['errors']['expire_unpaid_tickets']);
+    }
+
+    /** Questions the post did not carry (a plan without them draws no field) stay as stored. */
+    public function test_per_order_questions_not_posted_stay_as_stored(): void
+    {
+        $stored = ['field1' => ['name' => 'Company', 'type' => 'string', 'required' => false, 'index' => 1]];
+        $event = $this->createEvent($this->role, ['tickets_enabled' => true, 'ticket_currency_code' => 'USD', 'custom_fields' => $stored]);
+        $ticket = $this->createTicket($event, ['type' => 'General', 'price' => 20]);
+
+        $html = $this->refused($event, [
+            'tickets_enabled' => 1, 'rsvp_enabled' => 0,
+            'tickets' => [['id' => (string) $ticket->id, 'type' => 'General', 'price' => '20', 'is_pass' => '0']],
+        ]);
+
+        $this->assertSame($stored, $this->seeded($html, '/^\s*eventCustomFields: (.*),$/m'));
     }
 
     /** Nothing typed, nothing laid over: an ordinary load is exactly what is stored. */

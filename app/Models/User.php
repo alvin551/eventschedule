@@ -7,7 +7,6 @@ use App\Jobs\SendQueuedEmail;
 use App\Mail\SetPassword;
 use App\Notifications\VerifyEmail as CustomVerifyEmail;
 use App\Observers\UserObserver;
-use App\Services\Demo\DemoService;
 use App\Services\Events\EventRights;
 use App\Services\Storage\StoredFiles;
 use Google\Service\Calendar;
@@ -555,6 +554,18 @@ class User extends Authenticatable implements MustVerifyEmail
         return $this->member()->where('subdomain', $subdomain)->exists();
     }
 
+    /**
+     * A member, on a schedule whose plan still has a team: what the schedule's own pages ask before
+     * they show anything (RoleAdminController::viewAdmin()). isMember() alone also counts people on
+     * a team the plan has closed since. An operator who is on the team is not asked about the plan.
+     */
+    public function isActiveMember($subdomain): bool
+    {
+        $role = $this->member()->where('subdomain', $subdomain)->first();
+
+        return $role !== null && ($this->planAllowsTeamAccess($role) || $this->isAdmin());
+    }
+
     public function isEditor($subdomain): bool
     {
         $role = $this->editor()->where('subdomain', $subdomain)->first();
@@ -798,20 +809,6 @@ class User extends Authenticatable implements MustVerifyEmail
         return $provider === 'google'
             ? facebook_login_enabled() && ! is_null($this->facebook_id)
             : ! is_null($this->google_oauth_id);
-    }
-
-    /**
-     * Check if user's language is RTL (right-to-left)
-     */
-    public function isRtl(): bool
-    {
-        $languageCode = $this->language_code;
-
-        if (DemoService::isDemoUser($this) && session()->has('demo_language')) {
-            $languageCode = session('demo_language');
-        }
-
-        return in_array($languageCode, ['ar', 'he']);
     }
 
     /**

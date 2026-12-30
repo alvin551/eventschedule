@@ -104,7 +104,7 @@ return [
     // them, reports nowhere unless it names its own SENTRY_BROWSER_DSN: its visitors' errors are
     // not ours to receive (self-hosting terms, "what crosses the line").
     'sentry_browser_dsn' => env('SENTRY_BROWSER_DSN') ?: ((Nexus::claimed(env('IS_NEXUS', false), env('APP_URL')) || env('REPORT_ERRORS', false))
-        ? 'https://e40010dda2802390fc7a031a3db09b63@o4509513336291328.ingest.us.sentry.io/4509513340289024'
+        ? 'https://4e1b2792b5e03ba740d7231f4573057c@o4509513336291328.ingest.us.sentry.io/4509513340289024'
         : null),
     'sentry_js_dsn' => env('SENTRY_JS_DSN'),
 
@@ -138,6 +138,9 @@ return [
     // IS_NEXUS counts only on eventschedule.com itself (or a development host): a selfhosted SaaS
     // that sets it does not get the marketing site. See App\Support\Nexus.
     'is_nexus' => Nexus::claimed(env('IS_NEXUS', false), env('APP_URL')),
+    // Schedule, event and blog pages one address may open in a minute (App\Http\Middleware\LimitGuestPages).
+    // 0 is no limit. It counts only behind DigitalOcean App Platform, which says who the visitor is.
+    'guest_pages_per_minute' => (int) env('GUEST_PAGES_PER_MINUTE', Nexus::claimed(env('IS_NEXUS', false), env('APP_URL')) ? 120 : 0),
     // The git commit this deploy was built from. The hosted app spec sets APP_COMMIT to
     // ${_self.COMMIT_HASH}; unset elsewhere. Read only through ReleaseHistory::commit(), which
     // accepts a hex hash and nothing else, so the growth payload can date a deploy to its commit.
@@ -164,8 +167,9 @@ return [
     // install talks to eventschedule.com and this one is not on that list yet.
     'selfhost_support_chat' => (bool) env('SELFHOST_SUPPORT_CHAT', false),
     // The nexus's half: whether eventschedule.com takes those questions
-    // (Api\SelfhostSupportController::accepting()). Only read on the nexus.
-    'selfhost_support_accepting' => (bool) env('SELFHOST_SUPPORT_ACCEPTING', true),
+    // (Api\SelfhostSupportController::accepting()). Only read on the nexus, and closed unless
+    // SELFHOST_SUPPORT_ACCEPTING=true is set there: it opens when it is launched on purpose.
+    'selfhost_support_accepting' => (bool) env('SELFHOST_SUPPORT_ACCEPTING', false),
     'trial_days' => (int) env('TRIAL_DAYS', 7),
     'search_exclude_country' => env('SEARCH_EXCLUDE_COUNTRY', ''),
 
@@ -315,6 +319,7 @@ return [
         'pt-PT' => 'portuguese_portugal',
         'ro' => 'romanian',
         'ru' => 'russian',
+        'tr' => 'turkish',
     ],
 
     /*

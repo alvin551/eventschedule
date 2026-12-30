@@ -307,7 +307,9 @@ class SeatingEventTest extends TestCase
             ->assertOk()
             ->getContent();
 
-        $this->assertStringContainsString('name="seating_plan_id"', $html);
+        // The row's body is EventSeating.vue (a template compiled at build time), which draws the
+        // select from the plans in the island (TicketSeatingEditor).
+        $this->assertStringContainsString('<select id="seating_plan_id" name="seating_plan_id" v-model="event.seating_plan_id"', file_get_contents(resource_path('js/pages/event-edit/EventSeating.vue')));
         $this->assertStringContainsString('Main House', $html);
         // A row of the Tickets tab, like Payment after it (the 2026-11 review), not a box of its
         // own above the ticket types: it says the plan and opens the select in place.
@@ -315,7 +317,7 @@ class SeatingEventTest extends TestCase
         $this->assertStringContainsString('v-text="ticketRows.seating.text"', $html);
         $pane = strpos($html, 'data-ticket-pane="seating"');
         $this->assertNotFalse($pane);
-        $this->assertGreaterThan($pane, strpos($html, 'name="seating_plan_id"'), 'the select is inside the row');
+        $this->assertGreaterThan($pane, strpos($html, '<event-seating '), 'the select is inside the row');
         $this->assertLessThan(strpos($html, 'data-tab="payment"'), $pane, 'and the row comes before Payment');
         $this->assertStringContainsString('"ticket-tab-seating":', $html, 'Help knows the row');
         $this->assertStringContainsString('seatingBands', $html, 'the per-ticket band select is bound to the plan');
@@ -344,7 +346,35 @@ class SeatingEventTest extends TestCase
             ->getContent();
 
         // An event with no seat map must look exactly as it did before this feature existed.
-        $this->assertStringNotContainsString('name="seating_plan_id"', $html);
+        $this->assertStringNotContainsString('<event-seating ', $html);
+        $this->assertStringNotContainsString('data-ticket-pane="seating"', $html);
+        $this->assertStringContainsString('ticketSeatingSetup: {"plans":[]', $html);
+    }
+
+    /**
+     * Seating is Enterprise: a venue on any other plan is offered neither the plan select nor the
+     * row that builds one, and its page is sent none of its plans.
+     */
+    public function test_a_venue_below_enterprise_is_offered_no_seating(): void
+    {
+        config(['app.hosted' => true]);
+        $owner = $this->createOwner();
+        $role = $this->createRole($owner, 'venue');
+        $this->makePlan($role);
+        $event = $this->save(['tickets' => [['type' => 'General', 'price' => 10, 'quantity' => 50]]], null, $role)->fresh();
+        $page = fn () => $this->actingAs($owner)
+            ->get(route('event.edit', ['subdomain' => $role->subdomain, 'hash' => UrlUtils::encodeId($event->id)]))
+            ->assertOk()
+            ->getContent();
+
+        $role->forceFill(['plan_type' => 'enterprise', 'plan_expires' => now()->addYear()->format('Y-m-d')])->save();
+        $this->assertStringContainsString('data-ticket-pane="seating"', $page(), 'Enterprise is offered its plans');
+
+        $role->forceFill(['plan_type' => 'pro'])->save();
+        $html = $page();
+        $this->assertStringNotContainsString('Main House', $html);
+        $this->assertStringNotContainsString('data-ticket-pane="seating"', $html);
+        $this->assertStringNotContainsString('data-seating-row', $html);
     }
 
     // ------------------------------------------------ review finding 1: backup

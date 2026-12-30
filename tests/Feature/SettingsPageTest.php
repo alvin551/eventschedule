@@ -629,19 +629,40 @@ class SettingsPageTest extends TestCase
     }
 
     /**
+     * The page is held at the top while it loads (the browser's own jump to the address's
+     * fragment would otherwise land before the page has chosen a section), and the browser tests
+     * wait on the flag that says when it lets go. Both are set by an inline script AS THE PAGE IS
+     * PARSED, where the page's main script stands: a script that started only once the page had
+     * been parsed would hold nothing before it. The page lets go on window load.
+     */
+    public function test_the_page_is_held_at_the_top_from_the_moment_it_is_parsed(): void
+    {
+        $html = $this->page($this->createOwner());
+
+        $this->assertSame(1, preg_match('/<script nonce="[^"]+">\s*var _scrollGuard = function\(\) \{ window\.scrollTo\(0, 0\); \};\s*window\.addEventListener\(\'scroll\', _scrollGuard\);\s*window\._settingsLoading = true;/', $html), 'the guard and the flag are set inline, as the page is parsed');
+        $this->assertGreaterThan(strpos($html, 'id="section-profile"'), strpos($html, 'var _scrollGuard'), 'after the sections, where the page\'s script stands');
+    }
+
+    /**
      * What the page's script is built on. Which section an address opens is driven in the browser
      * tests; these pin that the two old habits are gone from the page that is served.
      */
     public function test_the_page_script_opens_what_an_address_names_and_remembers_no_inner_tab(): void
     {
         $html = $this->page($this->createOwner());
+        // The page's script is a Vite module (lane I), named on the request.
+        $this->assertContains('resources/js/pages/settings-page.js', app('request')->attributes->get('page_vite_entries', []));
+        $script = file_get_contents(resource_path('js/pages/settings-page.js'));
 
-        $this->assertSame(2, substr_count($html, 'FormKit.openFromHash(window.location.hash)'), 'on load, and when the address changes');
-        $this->assertStringContainsString('FormKit.routeErrors()', $html);
+        $this->assertSame(2, substr_count($script, 'FormKit.openFromHash(window.location.hash)'), 'on load, and when the address changes');
+        $this->assertStringContainsString('FormKit.routeErrors()', $script);
         $this->assertStringNotContainsString('resetToFirstTab', $html, 'pressing the section you are on leaves its rows alone');
         $this->assertStringNotContainsString("getItem('profileActiveTab')", $html);
         $this->assertStringNotContainsString("getItem('paymentActiveTab')", $html);
         $this->assertStringNotContainsString("setItem('paymentActiveTab'", $html);
+        foreach (['resetToFirstTab', "getItem('profileActiveTab')", "getItem('paymentActiveTab')", "setItem('paymentActiveTab'"] as $habit) {
+            $this->assertStringNotContainsString($habit, $script);
+        }
     }
 
     /**
@@ -681,7 +702,7 @@ class SettingsPageTest extends TestCase
         $this->assertSame(0, preg_match('/class="section-nav-link"[^>]*>.*?<span>[^<]*'.preg_quote(__('messages.settings'), '/').'[^<]*<\/span>/s', substr($html, strpos($html, '<nav class="space-y-1">'), 9000)), 'no entry repeats the word Settings on the Settings page');
 
         // An address that names a section inside a tab is opened by showing the tab and moving to it.
-        $this->assertStringContainsString('moveTo(blockOf(named));', $html);
+        $this->assertStringContainsString('moveTo(blockOf(named));', file_get_contents(resource_path('js/pages/settings-page.js')));
     }
 
     /** Where a section is not offered, its tab goes on without it, and an empty tab is not listed. */

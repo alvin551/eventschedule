@@ -2,9 +2,11 @@
 
 namespace App\Utils;
 
+use App\Services\ErrorReporting\SentryFloodGuard;
 use App\Services\Realtime\RealtimeTracker;
 use Sentry\Breadcrumb;
 use Sentry\Event;
+use Sentry\EventHint;
 
 /**
  * Keeps URL secrets, the cron secret, bearer tokens, email addresses in links and visitors' IP
@@ -60,7 +62,7 @@ class SentryScrubber
      *
      * The OAuth names too (client_secret, access_token, refresh_token, code): an HTTP client's
      * transfer error ends with the address it asked, and a token exchange carries the app secret
-     * and the user's code or token in that address (BoostPartnerSettingsController::callback()).
+     * and the user's code or token in that address (FacebookPartnerLogin::exchange()).
      * Named one by one, so a parameter that merely ends in "secret" stays readable.
      */
     private const SECRET_QUERY = '#((?:^|[?&])(?:secret|token|api_key|email|sig|client_secret|access_token|refresh_token|code)=)[^&\s"\']+#i';
@@ -91,8 +93,17 @@ class SentryScrubber
      */
     private const BEARER = '#(\bBearer\s+)[^\s,"\']+#i';
 
-    public static function beforeSend(Event $event): ?Event
+    /**
+     * Also where a selfhost install leaves out an error it sent within the hour, and a database that
+     * is not up yet (SentryFloodGuard): this is the callable config/sentry.php names, and a config
+     * cached under this name must keep working.
+     */
+    public static function beforeSend(Event $event, ?EventHint $hint = null): ?Event
     {
+        if (SentryFloodGuard::drops($event, $hint)) {
+            return null;
+        }
+
         self::$routeSecrets = self::routeSecrets();
 
         try {

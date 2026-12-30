@@ -107,6 +107,23 @@
     // link whose sign-up had closed got the button and no sheet behind it, and an event whose
     // ticket sales had ended or not started got neither (a laptop got Add to calendar).
     $externalLink = $event->registrationHref() && (! $event->tickets_enabled || (new \App\Services\Ticketing\EventSelling($event))->blockedByPlanOnly($date)) && ! $event->rsvp_enabled;
+    // What the organizer of an event sold on another site says of its tickets (ElsewhereSaleState):
+    // 'on_sale', 'not_started' or 'sold_out', null for any other event. Not on sale yet and Sold out
+    // are said beside "View event", which stays: the other site may hold a waitlist or resale.
+    $elsewhereState = (new \App\Services\Ticketing\EventSelling($event))->elsewhereSaleState();
+    $elsewhereStateLabel = [
+        'not_started' => __('messages.sales_not_started'),
+        'sold_out' => __('messages.sold_out'),
+    ][$elsewhereState] ?? null;
+    // What the button to that other site says: the schedule's own "Tickets" label where the
+    // tickets cost something and are not sold out, as the list's rows say (rowAction() in
+    // resources/js/pages/schedule-calendar.js); "View event" otherwise, which is honest when we
+    // do not know what the link holds. A curator saw "Tickets" on the list and "View event" here
+    // for the same event (2026-12).
+    $elsewherePrice = (new \App\View\Events\EventPrices($event))->elsewherePrice();
+    $elsewhereButton = $elsewherePrice && $elsewherePrice['max'] > 0 && $elsewhereState !== 'sold_out'
+        ? $role->customLabel('tickets')
+        : __('messages.view_event');
     $phoneBar = $event->is_cancelled ? 'cancelled'
         : ((new \App\Services\Ticketing\EventSelling($event))->canAcceptRsvp($date) ? 'rsvp'
         : ($event->canSellTickets($date) ? ($saleOffersForm ? 'tickets' : 'unavailable')
@@ -254,7 +271,14 @@
       $backUrl = \App\Support\EmbedEventView::calendarUrl($role);
     }
   @endphp
-  <div class="gk-stage gk-event-page {{ $embedEvent ? 'pb-6' : 'pb-20 sm:pb-8' }}" @if ($embedEvent) data-embed-root @endif>
+  @php
+    // How the page is drawn (Style > Page design): by the schedule whose look it wears, and never
+    // in a frame on another site.
+    $pageDesign = \App\Services\GuestPages\PageDesign::of(\App\Services\GuestPages\GuestTheme::lookRole($role, $otherRole ?? null), $embedEvent);
+    $designHead = $pageDesign->slot('event-head');
+  @endphp
+  @includeWhen($pageDesign->slot('event-styles'), $pageDesign->slot('event-styles'))
+  <div class="gk-stage gk-event-page{{ $pageDesign->stageClass() }} {{ $embedEvent ? 'pb-6' : 'pb-20 sm:pb-8' }}" @if ($embedEvent) data-embed-root @endif>
 
     {{-- Two columns on a laptop; on a phone their children are dealt into one, in the order the
          kit's .gk-o rules give (partials/guest-kit-styles says why). --}}
@@ -267,19 +291,19 @@
           {{-- Stays in the frame. embed-frame's script makes it the browser's Back when the frame
                came from the calendar, which brings the list back where it was, and in the
                overlay it closes the overlay. --}}
-          <a href="{{ $backUrl }}" target="_self" data-embed-back class="px-3 py-2 -mx-3 hover:underline hover:text-gray-700 dark:hover:text-gray-200">
-            {{ $role->isRtl() ? '→' : '←' }} {{ __('messages.embed_back_to_calendar') }}
+          <a href="{{ $backUrl }}" target="_self" data-embed-back class="gk-crumb-home px-3 py-2 -mx-3 hover:text-gray-700 dark:hover:text-gray-200">
+            <span aria-hidden="true">{{ $role->isRtl() ? '→' : '←' }}</span> <span class="gk-crumb-text">{{ __('messages.embed_back_to_calendar') }}</span>
           </a>
           @else
           {{-- The schedule's logo beside the way back, so the page says whose it is (a customer's
                note, 2026-11-29: the event page had no mark of the schedule above the fold). The
                words stay the owner's label; the logo is the same picture the slim bar shows. --}}
-          <a href="{{ $backUrl }}" class="gk-crumb-home px-3 py-2 -mx-3 hover:underline hover:text-gray-700 dark:hover:text-gray-200">
+          <a href="{{ $backUrl }}" class="gk-crumb-home px-3 py-2 -mx-3 hover:text-gray-700 dark:hover:text-gray-200">
             <span aria-hidden="true">{{ $role->isRtl() ? '→' : '←' }}</span>
             @if ($role->profile_image_url)
             <img class="gk-crumb-logo" src="{{ $role->getProfileImageUrl(\App\Services\Media\ImageUtils::VARIANT_WIDTH) }}" width="28" height="28" alt="">
             @endif
-            <span>{{ $role->customLabel('back_to_schedule') }}</span>
+            <span class="gk-crumb-text">{{ $role->customLabel('back_to_schedule') }}</span>
           </a>
           @endif
           @if (auth()->user() && auth()->user()->canEditEvent($event))
@@ -290,6 +314,9 @@
           @endif
         </nav>
     </div>
+    @if ($designHead)
+    <div class="gk-event-head">@include($designHead)</div>
+    @endif
 
       {{-- LEFT COLUMN: the flyer, the performers, the venue --}}
       <div class="contents">
@@ -715,9 +742,6 @@
         {{-- The head: a line saying when in the schedule's colour, the name, the short
              description. The facts row below says it all again in full. --}}
         @php
-          $headDt = $event->getStartDateTime($date, true, $event->scheduleTimezone());
-          $headHasTime = strlen((string) $event->starts_at) > 10;
-          $headYear = $headDt->year !== \Carbon\Carbon::now($event->scheduleTimezone())->year;
           // What Share gives: the short link (/{slug}) when it can only open this event, else the
           // page's own address (EventShareLink says when). A reader's ?lang= rides along.
           $shareUrl = $embedEvent ? null : \App\Services\Events\EventShareLink::for($event, $role);
@@ -725,31 +749,7 @@
               $shareUrl .= '?lang='.request()->query('lang');
           }
         @endphp
-        <div class="gk-ev-head">
-        <p class="gk-dateline" data-event-dateline>
-          <span>{{ $headDt->translatedFormat('l') }}</span><span class="gk-dateline-dot" aria-hidden="true">·</span><span>{{ \App\Utils\DateUtils::short($headDt, $headYear ? 'yMMMd' : 'MMMd', $headYear ? 'M j, Y' : 'M j') }}</span>@if ($headHasTime)<span class="gk-dateline-dot" aria-hidden="true">·</span><bdi dir="ltr">{{ $headDt->format(get_use_24_hour_time($role) ? 'H:i' : 'g:i A') }}</bdi>@endif
-        </p>
-        {{-- Event title --}}
-        <h1
-          id="gp-event-title"
-          @if ($embedEvent) tabindex="-1" data-embed-heading @endif
-          class="gk-title {{ mb_strlen($eventName) > 64 ? 'gk-title-s' : (mb_strlen($eventName) > 36 ? 'gk-title-m' : '') }} {{ $role->isRtl() ? 'rtl text-right' : '' }}"
-          dir="{{ content_dir_for_language($eventName, $displayLang) }}"
-        >
-          {!! str_replace(' , ', '<br>', e($eventName)) !!}
-          @if ($event->isPasswordProtected())
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="inline-block w-8 h-8 text-gray-400 ms-2 align-[-0.15em]"><path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" /></svg>
-          @endif
-        </h1>
-
-        {{-- Short description --}}
-        @if ($eventShortDescription)
-        <p id="gp-event-short-description" class="gk-subtitle {{ $role->isRtl() ? 'rtl text-right' : '' }}"
-          dir="{{ content_dir_for_language($eventShortDescription, $displayLang) }}">
-          {{ $eventShortDescription }}
-        </p>
-        @endif
-        </div>
+        @includeUnless($designHead, 'event.partials.head')
 
         {{-- When. The day in the tile, then what a visitor has to know to be there: the year
              when it is not this one, the hours with the zone they are in, how it repeats and the
@@ -1104,7 +1104,10 @@
              sibling after that element while the buy form is open, which is why the subscribe panel
              at the foot of the page vanishes during checkout. --}}
         @php
-          $showNotBuying = $showInterestCapture && ($event->canSellTickets($date) || (new \App\Services\Ticketing\EventSelling($event))->canAcceptRsvp($date));
+          // And under "View event" of an event sold elsewhere whose tickets are not on sale yet: the
+          // card is offered only then (EventSelling::offersInterestCapture()).
+          $showNotBuying = $showInterestCapture && ($event->canSellTickets($date) || (new \App\Services\Ticketing\EventSelling($event))->canAcceptRsvp($date)
+              || $elsewhereState === 'not_started');
           // "Questions? Read the FAQ" where the FAQ is far down the page: an agenda comes before
           // it, or it is long itself. Never in a frame.
           $showFaqPointer = ! $embedEvent && $guestFaqs->isNotEmpty()
@@ -1115,9 +1118,10 @@
         @if ($showNotBuying)
         <a href="#gp-event-interest" class="text-sm text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:underline">
             {{-- "Not buying today?" only where buying today is possible. --}}
-            {{ ((new \App\Services\Ticketing\EventSelling($event))->canAcceptRsvp($date) || $saleState === 'open')
+            {{ $elsewhereState === 'not_started' ? __('messages.event_interest_cta')
+                : (((new \App\Services\Ticketing\EventSelling($event))->canAcceptRsvp($date) || $saleState === 'open')
                 ? __('messages.event_interest_not_ready')
-                : ($saleState === 'not_started' ? __('messages.event_interest_cta') : __('messages.event_interest_cta_changes')) }}
+                : ($saleState === 'not_started' ? __('messages.event_interest_cta') : __('messages.event_interest_cta_changes'))) }}
         </a>
         @endif
         @if ($showFaqPointer)
@@ -1209,6 +1213,9 @@
               @endif
             </button>
           @else
+            @if ($elsewhereStateLabel)
+            <span class="text-base font-semibold text-gray-700 dark:text-gray-200" data-sale-state="{{ $elsewhereState }}">{{ $elsewhereStateLabel }}</span>
+            @endif
             <a href="{{ $event->registrationHref() }}" target="_blank" rel="noopener noreferrer nofollow"
               @if ($event->payment_method === 'payment_url' && $event->user && $event->user->paymentUrlMobileOnly() && ! is_mobile())
                 class="payment-mobile-only-link"
@@ -1216,8 +1223,9 @@
               @endif
             >
                 <button type="button"
-                      class="gk-cta-main min-w-[180px] inline-flex justify-center gap-x-1.5 rounded-md px-6 py-3 text-lg font-semibold shadow-sm bg-green-600 text-white">
-                  {{ __('messages.view_event') }}
+                      class="gk-cta-main min-w-[180px] inline-flex justify-center gap-x-1.5 rounded-md px-6 py-3 text-lg font-semibold shadow-sm"
+                      style="background-color: var(--es-accent); color: var(--es-accent-text);" data-elsewhere-cta>
+                  {{ $elsewhereButton }}
                 </button>
             </a>
           @endif
@@ -2932,6 +2940,9 @@
             @endif
           </button>
         @else
+          @if ($elsewhereStateLabel)
+          <span class="flex-shrink-0 text-center text-base font-semibold text-gray-700 dark:text-gray-200 py-3 px-1" data-sale-state="{{ $elsewhereState }}">{{ $elsewhereStateLabel }}</span>
+          @endif
           <a href="{{ $event->registrationHref() }}" target="_blank" rel="noopener noreferrer nofollow"
             @if ($event->payment_method === 'payment_url' && $event->user && $event->user->paymentUrlMobileOnly() && ! is_mobile())
               class="payment-mobile-only-link flex-1"
@@ -2941,8 +2952,9 @@
             @endif
           >
             <button type="button"
-                  class="w-full justify-center rounded-md px-6 py-3 text-lg font-semibold shadow-sm bg-green-600 text-white">
-              {{ __('messages.view_event') }}
+                  class="w-full justify-center rounded-md px-6 py-3 text-lg font-semibold shadow-sm"
+                  style="background-color: var(--es-accent); color: var(--es-accent-text);" data-elsewhere-cta>
+              {{ $elsewhereButton }}
             </button>
           </a>
         @endif

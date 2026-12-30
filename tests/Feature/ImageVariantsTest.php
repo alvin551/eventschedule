@@ -1585,22 +1585,8 @@ class ImageVariantsTest extends TestCase
 
     // ---------------------------------------------------------- the homepage
 
-    /**
-     * The eager budget for the whole document: 6 on the mobile strip plus 4 on the desktop wall
-     * (row 0 of each of its four columns, two to a wing since the 2026-10 redesign; five columns
-     * and a budget of 11 before it), both from marquee copy 0 only. It was 50 before this phase -
-     * copy 0 of all 25 strip cards plus copy 0 of all 25 wall cards.
-     *
-     * Both breakpoints ship in the DOM at once (the strip is lg:hidden, the wall is
-     * hidden lg:block), so the two eager sets are drawn from the SAME first cards: cards 0-5 on
-     * the strip, cards 0-3 on the wall. The wall's set is a subset of the strip's, so whichever
-     * breakpoint is displayed the browser fetches at most SIX distinct posters before first
-     * paint - never ten, and never a poster that is display:none. The eight posters behind the
-     * finale's own poster are lazy and are not part of this.
-     */
-    private const MAX_EAGER_IMAGES = 10;
-
-    public function test_the_homepage_stays_within_its_eager_image_budget(): void
+    /** The posters of real events wait until they are near: the wall of them once opened the page, and mobile LCP was 28.7 s. */
+    public function test_the_homepage_loads_no_event_poster_before_it_is_near(): void
     {
         $owner = $this->createOwner();
         $role = $this->createRole($owner, 'talent', ['name' => 'Blue Room']);
@@ -1612,18 +1598,14 @@ class ImageVariantsTest extends TestCase
             ]);
         }
 
+        $this->settleForTheHomepage(company: 2);
         $html = $this->get('/')->assertOk()->getContent();
+        preg_match_all('/<img\b[^>]*>/', $html, $images);
+        $posters = array_filter($images[0], fn ($img) => str_contains($img, 'flyer_wall'));
 
-        $eager = substr_count($html, 'loading="eager"');
-        $this->assertGreaterThan(0, $eager, 'Something above the fold must still load eagerly');
-        $this->assertLessThanOrEqual(
-            self::MAX_EAGER_IMAGES,
-            $eager,
-            "The homepage eager-loads {$eager} images. The poster wall is the whole reason mobile LCP was 28.7 s."
-        );
-
-        // Both marquee copies of everything else are lazy AND deprioritised.
-        $this->assertGreaterThan($eager, substr_count($html, 'loading="lazy"'));
+        $this->assertNotEmpty($posters);
+        $this->assertSame([], array_values(array_filter($posters, fn ($img) => ! str_contains($img, 'loading="lazy"'))));
+        $this->assertStringNotContainsString('loading="eager"', $html);
     }
 
     public function test_the_homepage_wall_uses_the_derivative_when_one_exists(): void
@@ -1639,6 +1621,7 @@ class ImageVariantsTest extends TestCase
         $other = $this->createRole($this->createOwner(), 'talent', ['name' => 'Green Room']);
         $withoutVariant = $this->createEvent($other, ['name' => 'Winter Session', 'flyer_image_url' => 'flyer_def456.png']);
 
+        $this->settleForTheHomepage(company: 2);
         $html = $this->get('/')->assertOk()->getContent();
 
         $this->assertStringContainsString('flyer_abc123_w480.webp', $html);
@@ -1661,13 +1644,13 @@ class ImageVariantsTest extends TestCase
         $other = $this->createRole($this->createOwner(), 'talent', ['name' => 'Green Room']);
         $this->createEvent($other, ['name' => 'Plain Session', 'flyer_image_url' => 'flyer_def456.png']);
 
+        $this->settleForTheHomepage(company: 2);
         $html = $this->get('/')->assertOk()->getContent();
 
         $this->assertStringContainsString(
             'srcset="'.url('/storage/flyer_abc123_w480.webp').' 480w, '.url('/storage/flyer_abc123_w960.webp')
-                .' 960w" sizes="(min-width: 640px) 320px, 72vw"',
-            $html,
-            'The rail card is 320 CSS px, so it needs the 960 on a 2x screen'
+                .' 960w" sizes="',
+            $html
         );
 
         // No derivatives at all: a plain src on the original, exactly as before this phase.
@@ -1675,24 +1658,25 @@ class ImageVariantsTest extends TestCase
         $this->assertStringNotContainsString('flyer_def456_w', $html);
     }
 
-    public function test_the_homepage_preconnects_to_the_image_cdn_only_when_it_uses_one(): void
+    /**
+     * No socket is opened early for the posters: since 2026-12-22 they stand below the first
+     * screen, whose own pictures come off this host, and an idle connection is closed again
+     * before most visitors reach them.
+     */
+    public function test_the_homepage_opens_no_connection_ahead_of_its_posters(): void
     {
-        $owner = $this->createOwner();
-        $role = $this->createRole($owner, 'talent', ['name' => 'Blue Room']);
+        $role = $this->createRole($this->createOwner(), 'talent', ['name' => 'Blue Room']);
         $this->createEvent($role, ['name' => 'Autumn Session', 'flyer_image_url' => 'flyer_abc123.png']);
 
-        $cdn = 'https://eventschedule.nyc3.cdn.digitaloceanspaces.com';
+        $this->settleForTheHomepage(company: 2);
 
-        // Local/public disk (every selfhost install): the flyers come off this very host, so a
-        // preconnect would be pure waste - and pointing one at OUR CDN would be worse.
-        $html = $this->get('/')->assertOk()->getContent();
-        $this->assertStringNotContainsString($cdn, $html);
-        $this->assertStringNotContainsString('<link rel="preconnect" href="'.url('/').'"', $html);
-
-        // Object storage behind a CDN (the hosted deploy): warm the socket.
         config(['app.hosted' => true, 'filesystems.default' => 'do_spaces']);
+        // StreetPick looks at the pictures, and the real disk is on the other side of the network.
+        Storage::fake('do_spaces');
         $html = $this->get('/')->assertOk()->getContent();
-        $this->assertStringContainsString('<link rel="preconnect" href="'.$cdn.'">', $html);
+
+        $this->assertStringContainsString('https://eventschedule.nyc3.cdn.digitaloceanspaces.com/', $html);
+        $this->assertStringNotContainsString('rel="preconnect"', $html);
     }
 
     // -------------------------------------------------------- the wall cache
@@ -1716,6 +1700,7 @@ class ImageVariantsTest extends TestCase
             'is_hidden_from_discovery' => true,
         ]);
 
+        $this->settleForTheHomepage(company: 2);
         $html = $this->get('/')->assertOk()->getContent();
         $this->assertStringContainsString('flyer_abc123_w480.webp', $html);
         $this->assertStringNotContainsString('flyer_def456.png', $html);
@@ -1750,6 +1735,7 @@ class ImageVariantsTest extends TestCase
         // even though it is served from the base domain rather than the admin route group.
         $this->withSession(['admin_password_confirmed_at' => now()->timestamp])->actingAs($admin);
 
+        $this->settleForTheHomepage(company: 2);
         $html = $this->get('/')->assertOk()->getContent();
         $this->assertStringContainsString('flyer_abc123.png', $html);
 
@@ -2062,14 +2048,14 @@ class ImageVariantsTest extends TestCase
         $this->assertNull($restored->image_variants);
     }
 
-    public function test_the_homepage_wall_uses_the_schedule_photo_derivative(): void
+    public function test_the_browse_wall_uses_the_schedule_photo_derivative(): void
     {
         $owner = $this->createOwner();
         $role = $this->createRole($owner, 'talent', ['name' => 'Blue Room', 'profile_image_url' => 'profile_abc.png']);
         $role->recordImageVariants(['w480' => 'profile_abc_w480.webp', 'w960' => 'profile_abc_w960.webp']);
         $this->createEvent($role, ['name' => 'Autumn Session']);
 
-        $html = $this->get('/')->assertOk()->getContent();
+        $html = $this->get('/browse')->assertOk()->getContent();
 
         $this->assertStringContainsString('profile_abc_w480.webp', $html);
         $this->assertStringNotContainsString('profile_abc.png', $html, 'The original must not be requested when a derivative exists');
@@ -2083,38 +2069,23 @@ class ImageVariantsTest extends TestCase
         $role = $this->createRole($owner, 'talent', ['name' => 'Blue Room', 'profile_image_url' => 'profile_old.png']);
         $this->createEvent($role, ['name' => 'Autumn Session']);
 
-        $this->assertStringContainsString('profile_old.png', $this->get('/')->assertOk()->getContent());
+        $this->assertStringContainsString('profile_old.png', $this->get('/browse')->assertOk()->getContent());
 
         $role->profile_image_url = 'profile_new.png';
         $role->save();
 
-        $html = $this->get('/')->assertOk()->getContent();
+        $html = $this->get('/browse')->assertOk()->getContent();
         $this->assertStringContainsString('profile_new.png', $html, 'The cached wall pointed at a photo that was just deleted');
         $this->assertStringNotContainsString('profile_old.png', $html);
     }
 
-    /**
-     * One poster, and only one, is marked fetchpriority="high": card 0, which is the same URL on
-     * the mobile strip and the desktop wall, so both copies in the markup are one request.
-     */
-    public function test_the_homepage_asks_for_exactly_one_high_priority_poster(): void
+    /** The homepage's largest paint is its type: a picture marked urgent would only race the font. */
+    public function test_the_homepage_asks_for_no_picture_ahead_of_its_type(): void
     {
-        $owner = $this->createOwner();
-        $role = $this->createRole($owner, 'talent', ['name' => 'Blue Room']);
+        $role = $this->createRole($this->createOwner(), 'talent', ['name' => 'Blue Room']);
+        $this->createEvent($role, ['name' => 'Autumn Session', 'flyer_image_url' => 'flyer_prio.png']);
 
-        foreach (range(1, 8) as $i) {
-            $this->createEvent($role, ['name' => 'Autumn Session '.$i, 'flyer_image_url' => 'flyer_prio'.$i.'.png']);
-        }
-
-        $html = $this->get('/')->assertOk()->getContent();
-
-        preg_match_all('/<img src="([^"]+)"[^>]*fetchpriority="high"/', $html, $matches);
-
-        $this->assertNotEmpty($matches[1], 'The first eager poster must be fetched at high priority');
-        $this->assertCount(1, array_unique($matches[1]), 'Only one distinct image may be high priority');
-        // The strip and the wall each carry it once, in marquee copy 0.
-        $this->assertCount(2, $matches[1]);
-        $this->assertStringContainsString('loading="eager"', $this->imgTagFor($html, $matches[1][0]));
+        $this->assertStringNotContainsString('fetchpriority="high"', $this->get('/')->assertOk()->getContent());
     }
 
     // --------------------------------------------- schedule header and background

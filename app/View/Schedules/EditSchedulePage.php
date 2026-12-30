@@ -72,6 +72,7 @@ final class EditSchedulePage
             'mergeCandidates' => $mergeCandidates,
             'mergeSuggestion' => $mergeSuggestion,
             'socialClickTotals' => $this->socialClickTotals($role),
+            'linksRole' => TypedLinks::on($role),
             'listAnimationPreviewEvents' => $this->listAnimationPreviewEvents($role),
         ];
     }
@@ -88,7 +89,7 @@ final class EditSchedulePage
         $sourceSchedules = collect();
         $suggestedSources = collect();
         $sourceEventCounts = [];
-        if ($role->exists && $role->isCurator()) {
+        if ($role->isCurator()) {
             $sourceSchedules = $role->sources()
                 ->with('sourceRole')
                 ->get()

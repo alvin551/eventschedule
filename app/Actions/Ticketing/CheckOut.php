@@ -87,13 +87,16 @@ final class CheckOut
 
         // Dispatch sale.created webhook (outside transaction). One delivery per row, across every
         // leg of the order - a subscriber told only about the anchoring leg never learns the other
-        // events were bought at all.
-        foreach ($sale->orderLegs() as $leg) {
-            WebhookService::dispatch('sale.created', $leg);
-            foreach ($leg->guestSales()->get() as $gs) {
-                WebhookService::dispatch('sale.created', $gs);
+        // events were bought at all. One that fails keeps nobody from their tickets: a free order is
+        // settled below, and only that sends them.
+        rescue(function () use ($sale) {
+            foreach ($sale->orderLegs() as $leg) {
+                WebhookService::dispatch('sale.created', $leg);
+                foreach ($leg->guestSales()->get() as $gs) {
+                    WebhookService::dispatch('sale.created', $gs);
+                }
             }
-        }
+        });
 
         if ($input->recordOnly) {
             // Marked paid inside the order when there was nothing to pay (recordFreeLeg()), so the
@@ -177,12 +180,33 @@ final class CheckOut
             $sales[0]->order_id = $primaryId;
         }
 
+        if (! $input->recordOnly && ! $isPaymentLink) {
+            $this->assertCanBePaid($sales[0], $legs[0]['event']);
+        }
+
         // Every distinct schedule in the basket, which is what the cart's own label
         // promises ("these schedules"). Deduped inside; a single-event checkout is
         // unchanged.
         AudienceOptIn::captureAudienceOptIn($input->audienceOptIn, array_column($legs, 'event'), $sales[0]->email, $sales[0]->name, $input->subdomain);
 
         return $sales[0];
+    }
+
+    /**
+     * An order that owes something needs somewhere to pay it. The owner can take that away while an
+     * event still names it; thrown here, the order rolls back whole: no seats, promo use or gift
+     * card money taken, and no sale.created announced for it. Asked after pricing, because an order
+     * that comes to nothing needs no gateway.
+     */
+    private function assertCanBePaid(Sale $sale, Event $event): void
+    {
+        if (payment_gateways()->get($event->payment_method)?->canSendToPay($event->user) !== false) {
+            return;
+        }
+
+        if (($sale->isOrderPrimary() ? $sale->orderTotalPayment() : $sale->legTotalPayment()) > 0) {
+            throw CheckOutRefusal::because(CheckOutRefused::TICKETS_NOT_AVAILABLE);
+        }
     }
 
     /**

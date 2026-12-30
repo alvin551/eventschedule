@@ -3,15 +3,17 @@
 namespace Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Foundation\Vite;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\HtmlString;
 use Tests\TestCase;
 
 /**
  * The house style: the homepage's design language (2026-10) on the other pages named in the
  * header, switched on per page with :hp="true" on the marketing layout.
  *
- * The switch does three things in the layout (the typeface, a wrapper with the id "hp", and one
- * copy of marketing/partials/hp-kit), and the kit re-dresses the shared components from inside
+ * The switch does two things in the layout (a wrapper with the id "hp", and the stylesheet
+ * resources/css/daylight-kit.css), and the kit re-dresses the shared components from inside
  * that wrapper. Everything it does is scoped to the wrapper, so the failure this guards against
  * is quiet in both directions: a page that lost the switch renders in the old grey with no
  * error, and a kit that leaked would change the hundred pages that never asked for it.
@@ -22,9 +24,9 @@ class MarketingHouseStyleTest extends TestCase
 
     /**
      * The pages rebuilt around the homepage's own pieces (hero, line-up, bill, night band).
-     * The homepage carries its own copy of the styles inline and is not one of them.
+     * The seven pages of the daylight look (DaylightPagesTest) are not among them.
      */
-    private const PAGES = ['/features', '/pricing', '/use-cases', '/selfhost', '/docs', '/examples'];
+    private const PAGES = ['/examples', '/saas'];
 
     /**
      * The marketing views that deliberately do NOT take the house style: the homepage (its own
@@ -39,7 +41,7 @@ class MarketingHouseStyleTest extends TestCase
             $html = $this->get($path)->assertOk()->getContent();
 
             $this->assertSame(1, substr_count($html, '<div id="hp">'), "{$path} is not wrapped once in the house style");
-            $this->assertSame(1, substr_count($html, '--hp-bg: #f4f6fb;'), "{$path} does not carry the kit exactly once");
+            $this->assertTrue($this->asksForTheKit($path), "{$path} does not load the kit");
             $this->assertSame(1, preg_match_all('#<link rel="preload" as="font" type="font/woff2" href="[^"]*Red_Hat_Display[^"]*" crossorigin>#', $html),
                 "{$path} does not preload the one font file its first screen is set in");
             $this->assertSame(1, preg_match_all('#<h1\b#', $html), "{$path} must have one h1");
@@ -54,7 +56,7 @@ class MarketingHouseStyleTest extends TestCase
         $html = $this->get('/for-djs')->assertOk()->getContent();
 
         $this->assertStringNotContainsString('id="hp"', $html);
-        $this->assertStringNotContainsString('--hp-bg', $html);
+        $this->assertFalse($this->asksForTheKit('/for-djs'));
     }
 
     /**
@@ -78,7 +80,7 @@ class MarketingHouseStyleTest extends TestCase
 
         $this->assertSame([], $missing, 'these marketing pages do not take the house style (add :hp="true" to their layout tag)');
 
-        foreach (['components/docs-page.blade.php', 'blog/index.blade.php', 'blog/show.blade.php', 'errors/404.blade.php', 'marketing/docs/index.blade.php'] as $view) {
+        foreach (['components/docs-page.blade.php', 'blog/index.blade.php', 'blog/show.blade.php', 'errors/404.blade.php'] as $view) {
             $this->assertStringContainsString(':hp="true"', File::get(resource_path('views/'.$view)), "{$view} lost the house style");
         }
     }
@@ -90,53 +92,39 @@ class MarketingHouseStyleTest extends TestCase
             $html = $this->get($path)->assertOk()->getContent();
 
             $this->assertSame(1, substr_count($html, '<div id="hp">'), "{$path} is not wrapped once");
-            $this->assertSame(1, substr_count($html, '--hp-bg: #f4f6fb;'), "{$path} does not carry the kit exactly once");
+            $this->assertTrue($this->asksForTheKit($path), "{$path} does not load the kit");
             $this->assertStringNotContainsString('class="es-hero hp-hero', $html, "{$path} is a page with a hero of its own");
         }
     }
 
-    /**
-     * MarketingRelatedPagesTest finds the pages that use a component by looking for its tag in
-     * the source of every view a page renders. The kit is rendered by every page in the house
-     * style, so a component tag written in one of its notes made the docs home "use" the related
-     * strip. Its notes name components without their angle brackets for that reason.
-     */
-    public function test_the_kit_names_no_component_by_its_tag(): void
+    /** The stylesheet is named to Vite, which is a stub here, so what the layout asked it for is read. */
+    private function asksForTheKit(string $path): bool
     {
-        foreach (['marketing/partials/hp-kit.blade.php', 'marketing/partials/hp-head.blade.php'] as $view) {
-            $this->assertDoesNotMatchRegularExpression('/<x-[a-z]/', File::get(resource_path('views/'.$view)),
-                "{$view} writes a component tag, which the source-scanning tests read as a use of it");
-        }
-    }
+        $asked = [];
+        $this->app->instance(Vite::class, new class($asked) extends Vite
+        {
+            public function __construct(private array &$asked) {}
 
-    /** initClaim() takes the first link beside the box as the box's own button. */
-    public function test_the_shared_finale_keeps_the_claim_box_and_its_button_together(): void
-    {
-        foreach (['/features', '/pricing', '/use-cases'] as $path) {
-            $html = $this->get($path)->assertOk()->getContent();
+            public function __invoke($entrypoints, $buildDirectory = null)
+            {
+                $this->asked = [...$this->asked, ...(array) $entrypoints];
 
-            $this->assertSame(1, preg_match('#<div class="hp-claimrow">(.*?)</div>\s*(?:<p class="hp-finale-foot"|</div>|<p)#s', $html, $row), "{$path} has no claim row");
-            $this->assertStringContainsString('id="es-claim-input"', $row[1]);
-            $this->assertSame(1, preg_match('#<a href="([^"]+)"#', $row[1], $link), "{$path}: the claim box has no button beside it");
-            $this->assertStringContainsString('/sign_up', $link[1]);
-        }
-    }
+                return new HtmlString('');
+            }
 
-    public function test_the_features_page_keeps_its_night_chapter_and_its_board(): void
-    {
-        $html = $this->get('/features')->assertOk()->getContent();
+            public function __call($method, $parameters)
+            {
+                return '';
+            }
 
-        $start = strpos($html, '<div class="hp-dark is-run">');
-        $this->assertNotFalse($start, 'the night chapter lost its run');
-        $this->assertNotFalse(strpos($html, 'id="promote"', $start), 'chapter 03 is no longer inside the night run');
-        $this->assertLessThan(strpos($html, 'id="engage"'), strpos($html, 'id="promote"', $start), 'the night run does not end before chapter 04');
+            public function __toString(): string
+            {
+                return '';
+            }
+        });
+        $this->get($path)->assertOk();
+        $this->withoutVite();
 
-        // The board under the hero is the page's index: forty keys, and each bank's heading
-        // links the chapter it stands for (FeaturesPageTest holds the board itself).
-        $this->assertSame(40, preg_match_all('/<a href="[^"]+"\s+class="fb-key[^"]*"\s+data-fb-key="/', $html), 'the board no longer holds forty keys');
-        foreach (['sell', 'schedule', 'promote', 'engage', 'own-it'] as $chapter) {
-            $this->assertStringContainsString('href="#'.$chapter.'"', $html, "no bank links #{$chapter}");
-            $this->assertStringContainsString('id="'.$chapter.'"', $html);
-        }
+        return in_array('resources/css/daylight-kit.css', $asked, true);
     }
 }
